@@ -130,7 +130,7 @@ int main(int argc, char **argv)
 		printf(" Raw TCP : %s:%d  (tools/wiittp.py)\n", ip, RAW_PORT);
 	if (us >= 0)
 		printf(" Discovery: UDP %d (WiiTTP PC finds this Wii)\n", DISCOVERY_PORT);
-	printf(" HOME / START / Reset: exit to loader\n\n");
+	printf(" HOME / START / Reset: exit to loader   D-pad: scroll the log\n\n");
 
 	/*
 	 * One connection at a time: further clients wait in the listen backlog until
