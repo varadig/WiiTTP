@@ -33,6 +33,7 @@ except ImportError:
 REPO = "varadig/WiiTTP"
 ASSETS = {"win32": "WiiTTP-PC-windows-x64.exe"}
 PORT = 8095
+DISCOVERY_PORT = 8082
 CHUNK = 64 * 1024
 WII_TIMEOUT = 30
 FAT_MAX = 0xFFFFFFFF
@@ -151,7 +152,65 @@ def probe(host, timeout=1.5):
         return False
 
 
+def local_ipv4():
+    ips = set()
+    try:
+        ips.update(i[4][0] for i in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET))
+    except OSError:
+        pass
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))
+        ips.add(s.getsockname()[0])
+        s.close()
+    except OSError:
+        pass
+    return [ip for ip in ips if not ip.startswith(("127.", "169.254."))]
+
+
+def udp_discover(timeout=1.2, rounds=3):
+    """Broadcasts "WIITTP?"; every WiiTTP on the LAN answers "WIITTP/<version> http=.. raw=..".
+    A Wii in the middle of a transfer answers late, hence the retries."""
+    targets = {"255.255.255.255"} | {ip.rsplit(".", 1)[0] + ".255" for ip in local_ipv4()}
+    found = {}
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.bind(("", 0))
+        s.settimeout(0.2)
+    except OSError:
+        return found
+    with s:
+        for _ in range(rounds):
+            for t in targets:
+                try:
+                    s.sendto(b"WIITTP?", (t, DISCOVERY_PORT))
+                except OSError:
+                    pass
+            end = time.time() + timeout
+            while time.time() < end:
+                try:
+                    data, (ip, _) = s.recvfrom(256)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                if data.startswith(b"WIITTP/"):
+                    found[ip] = data.decode("ascii", "replace")
+            if found:
+                break
+    return found
+
+
 def discover():
+    """The Wii's UDP discovery first; older builds without it are found through the ARP cache."""
+    for ip in udp_discover():
+        if probe(ip, 3):
+            return ip
+    return arp_discover()
+
+
+def arp_discover():
     """Tries the hosts in the ARP cache; the Wii answers /info with a WiiTTP Server header."""
     try:
         out = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=5,

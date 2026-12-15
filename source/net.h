@@ -15,6 +15,10 @@ int  tcp_listen(u16 port);
 /* Returns a client socket (non-blocking) or -1 if nobody is waiting. */
 int  sock_accept(int ls, char *peer, size_t cap);
 void sock_close(int s);
+/* Non-blocking UDP socket for discovery, or < 0. */
+int  udp_listen(u16 port);
+/* Answers pending discovery datagrams; never waits. */
+void discovery_poll(int s);
 void sock_abort(int s);
 
 /* > 0 bytes, 0 peer closed, < 0 error / NET_ETIMEOUT / NET_EABORT. */

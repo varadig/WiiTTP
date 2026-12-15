@@ -104,7 +104,7 @@ int main(int argc, char **argv)
 
 	printf("\n Starting network (DHCP)...\n");
 	char ip[16];
-	int hs = -1, rs = -1, net_up = 0;
+	int hs = -1, rs = -1, us = -1, net_up = 0;
 	if (wnet_start(ip, sizeof ip) < 0) {
 		printf(" Network init failed. Check the Wii's Internet settings.\n");
 		wait_for_exit();
@@ -114,6 +114,7 @@ int main(int argc, char **argv)
 
 	hs = tcp_listen(HTTP_PORT);
 	rs = tcp_listen(RAW_PORT);
+	us = udp_listen(DISCOVERY_PORT);
 	if (hs < 0) {
 		printf(" Cannot listen on port %d.\n", HTTP_PORT);
 		wait_for_exit();
@@ -123,6 +124,8 @@ int main(int argc, char **argv)
 	printf("\n Browser : http://%s/\n", ip);
 	if (rs >= 0)
 		printf(" Raw TCP : %s:%d  (tools/wiittp.py)\n", ip, RAW_PORT);
+	if (us >= 0)
+		printf(" Discovery: UDP %d (WiiTTP PC finds this Wii)\n", DISCOVERY_PORT);
 	printf(" HOME / START / Reset: exit to loader\n\n");
 
 	/*
@@ -148,6 +151,7 @@ int main(int argc, char **argv)
 				served = 1;
 			}
 		}
+		discovery_poll(us);
 		if (!served)
 			storage_watchdog();
 		if (!served)
@@ -160,6 +164,7 @@ out:
 		sock_abort(parked[i].s);
 	sock_abort(hs);
 	sock_abort(rs);
+	sock_abort(us);
 	if (net_up)
 		wnet_stop();
 	storage_shutdown();

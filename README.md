@@ -14,8 +14,9 @@ copy or move directly; Enter opens a PC file with its default program.
 
 - Start `WiiTTP-PC-windows-x64.exe` (the page served by the Wii has a download button for it).
   Closing the window quits the app; it serves the UI on `http://127.0.0.1:8095`, and without
-  WebView2 it opens that address in the browser and shows a `Quit PC app` button. It finds the Wii through the ARP cache
-  (`Wii address` in the toolbar sets it by hand) and remembers it in `%APPDATA%\WiiTTP\pc.json`.
+  WebView2 it opens that address in the browser and shows a `Quit PC app` button.
+- It finds the Wii by itself (see *Discovery* below) and remembers it in
+  `%APPDATA%\WiiTTP\pc.json`; `Wii address` in the toolbar sets it by hand.
 - The page comes from the Wii when the Wii runs the same or a newer version, otherwise the copy
   built into the app is used, so a `boot.dol` update also updates the PC app's UI.
 - On start the app checks the latest GitHub release of `varadig/WiiTTP`; when it is newer, an
@@ -134,6 +135,14 @@ python tools/wiittp.py 192.168.1.50 cp sd:/apps/foo usb:/apps/foo --exists skip 
 python tools/wiittp.py 192.168.1.50 mv sd:/old.dol sd:/apps/foo/boot.dol
 python tools/wiittp.py 192.168.1.50 rm -r usb:/wbfs/Old\ Game\ [RABC01]
 ```
+
+## Discovery (UDP port 8082)
+
+The Wii answers a datagram that starts with `WIITTP?` with `WIITTP/<version> http=80 raw=8081`, sent
+back to the asker. The PC app broadcasts the question (to `255.255.255.255` and each local `/24`
+broadcast address) up to three times, 1.2 s apart, since a Wii busy with a transfer answers only
+between requests. The responder is one non-blocking socket polled in the idle loop that reads at most
+four datagrams per pass. Wii builds without it are still found through the ARP cache.
 
 ## Why it does not drop connections
 

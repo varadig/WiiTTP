@@ -10,6 +10,8 @@
 
 #define HTTP_PORT     80
 #define RAW_PORT      8081
+/* UDP: answers "WIITTP?" so PC tools can find the Wii without knowing its address. */
+#define DISCOVERY_PORT 8082
 #define LISTEN_BACKLOG 3
 
 /* Never hand IOS more than this per net_send/net_recv call. */

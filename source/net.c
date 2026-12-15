@@ -189,3 +189,45 @@ void sock_drain(int s, u64 max_bytes)
 		max_bytes -= (u64)n > max_bytes ? max_bytes : (u64)n;
 	}
 }
+
+int udp_listen(u16 port)
+{
+	int s = net_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (s < 0)
+		return s;
+
+	struct sockaddr_in a;
+	memset(&a, 0, sizeof a);
+	a.sin_len = sizeof a;
+	a.sin_family = AF_INET;
+	a.sin_port = htons(port);
+	a.sin_addr.s_addr = htonl(INADDR_ANY);
+
+	if (net_bind(s, (struct sockaddr *)&a, sizeof a) < 0 || set_nonblock(s) < 0) {
+		net_close(s);
+		return -1;
+	}
+	return s;
+}
+
+void discovery_poll(int s)
+{
+	static const char ask[] = "WIITTP?";
+	char buf[64], reply[96];
+	struct sockaddr_in from;
+
+	if (s < 0)
+		return;
+	/* A few per call at most, so a flood cannot starve the TCP side. */
+	for (int i = 0; i < 4; i++) {
+		socklen_t fl = sizeof from;
+		memset(&from, 0, sizeof from);
+		int n = net_recvfrom(s, buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
+		if (n <= 0)
+			return;
+		if (n < (int)sizeof ask - 1 || memcmp(buf, ask, sizeof ask - 1))
+			continue;
+		int rl = snprintf(reply, sizeof reply, "WIITTP/%s http=%d raw=%d", APP_VERSION, HTTP_PORT, RAW_PORT);
+		net_sendto(s, reply, rl, 0, (struct sockaddr *)&from, fl);
+	}
+}
