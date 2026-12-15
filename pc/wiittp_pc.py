@@ -1423,6 +1423,36 @@ def selftest():
     return 0
 
 
+def running_version(port):
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+        c.request("GET", "/info")
+        j = json.loads(c.getresponse().read() or b"{}")
+        c.close()
+        return (j.get("agent") or {}).get("version")
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+
+
+def take_over(port):
+    """Another version holds the port (an old copy, or one stuck after a broken update): ask it to
+    quit so this one can start. True once the port is free."""
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c.request("POST", "/agent/quit", headers={"X-WiiTTP": "1", "Content-Length": "0"})
+        c.getresponse().read()
+        c.close()
+    except (OSError, http.client.HTTPException):
+        return False
+    for _ in range(20):
+        time.sleep(0.5)
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+        except OSError:
+            return True
+    return False
+
+
 def focus_running(port):
     """One app instance owns the server and the window; a second start only asks it to show itself."""
     try:
@@ -1468,6 +1498,11 @@ def main():
             break
         except OSError:
             if not (a.wait_port or a.no_window):
+                other = running_version(a.port)
+                if other and other != VERSION and attempt == 0:
+                    LOG.info("WiiTTP PC %s is running on %s; replacing it with %s", other, url, VERSION)
+                    if take_over(a.port):
+                        continue
                 LOG.info("already running on %s; bringing it forward", url)
                 if not focus_running(a.port):
                     webbrowser.open(url)
