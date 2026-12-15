@@ -73,7 +73,7 @@ jobs:
 
       - name: Build PC app
         run: |
-          pip install pyinstaller
+          pip install pyinstaller pywebview
           python pc/build.py --version ${{ steps.ver.outputs.version }}
 
       - uses: actions/upload-artifact@v4

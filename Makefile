@@ -14,7 +14,7 @@ endif
 include $(DEVKITPPC)/wii_rules
 
 APP_NAME	:=	WiiTTP
-VERSION		?=	1.2.1
+VERSION		?=	1.2.2
 RELEASE_DATE	:=	$(shell date -u +%Y%m%d%H%M%S)
 
 TARGET		:=	boot

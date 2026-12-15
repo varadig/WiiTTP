@@ -2,9 +2,11 @@
 """WiiTTP PC: the WiiTTP file manager on http://127.0.0.1:8095, with this computer's drives
 (local, removable and mapped network drives, UNC paths) next to the Wii's SD and USB.
 
-Python 3 standard library only, so the same file runs as a script or as a PyInstaller binary.
+It opens in its own window (pywebview: WebView2 on Windows, WebKit on macOS, GTK/Qt on Linux).
+Without pywebview, or without a usable web engine, it falls back to the default browser.
+Everything else is the Python 3 standard library.
 
-  WiiTTP-PC.exe [--wii HOST] [--port 8095] [--no-browser]
+  WiiTTP-PC.exe [--wii HOST] [--port 8095] [--browser | --no-window]
 """
 import argparse
 import ctypes
@@ -293,7 +295,7 @@ class Updater:
         os.replace(exe, old)
         os.replace(new, exe)
         flags = 0x00000010 if WIN else 0  # CREATE_NEW_CONSOLE
-        subprocess.Popen([exe, "--no-browser", "--port", str(STATE["port"])], creationflags=flags, close_fds=True)
+        subprocess.Popen([exe, "--wait-port", "--port", str(STATE["port"])], creationflags=flags, close_fds=True)
 
 
 def cleanup_old_binary():
@@ -550,7 +552,7 @@ class CopyJob:
 
 # ------------------------------------------------------------------ server
 
-STATE = {"port": PORT}
+STATE = {"port": PORT, "window": False}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -719,7 +721,8 @@ class Handler(BaseHTTPRequestHandler):
         up = self.server.updater.latest
         self.send_json(200, {"ok": True, "version": (info or {}).get("version", ""), "drives": drives,
                              "agent": {"version": VERSION, "update": up["version"] if up else None,
-                                       "wii": self.wii.host, "wii_error": self.wii.error}})
+                                       "wii": self.wii.host, "wii_error": self.wii.error,
+                                       "window": STATE["window"]}})
 
     def r_list(self):
         p = self.path_arg()
@@ -858,17 +861,65 @@ class Handler(BaseHTTPRequestHandler):
         save_config(cfg)
         self.send_json(200, {"ok": True, "host": host})
 
+    def r_agent_quit(self):
+        self.send_json(200, {"ok": True})
+        threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)), daemon=True).start()
+
     def r_agent_update(self):
         self.server.updater.apply()
         self.send_json(200, {"ok": True})
         threading.Thread(target=lambda: (time.sleep(0.5), os._exit(0)), daemon=True).start()
 
 
+def log_to_file():
+    """A windowed build has no console: keep the log next to the settings instead."""
+    if sys.stdout is None or sys.stderr is None:
+        p = os.path.join(os.path.dirname(config_path()), "pc.log")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        f = open(p, "w", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stdout or f
+        sys.stderr = sys.stderr or f
+
+
+def open_window(url):
+    """Shows the UI in a native window and returns when it is closed; False if that is not possible."""
+    try:
+        import webview
+    except ImportError:
+        return False
+    try:
+        webview.settings["ALLOW_DOWNLOADS"] = True
+    except (AttributeError, TypeError):
+        pass
+    try:
+        webview.create_window("WiiTTP", url, width=1280, height=800, min_size=(640, 420),
+                              background_color="#11151a")
+        STATE["window"] = True
+        # Force WebView2 on Windows: the old MSHTML engine cannot run the page.
+        webview.start(gui="edgechromium" if WIN else None, private_mode=False,
+                      storage_path=os.path.join(os.path.dirname(config_path()), "webview"))
+        return True
+    except Exception as e:  # noqa: BLE001 - any engine failure means: use the browser instead
+        print(f"native window unavailable ({e}); using the browser")
+        STATE["window"] = False
+        return False
+
+
+def show(url, browser):
+    if browser or not open_window(url):
+        webbrowser.open(url)
+        return False
+    return True
+
+
 def main():
+    log_to_file()
     ap = argparse.ArgumentParser(description="WiiTTP PC file manager")
     ap.add_argument("--wii", help="Wii address (default: last used, else found on the network)")
     ap.add_argument("--port", type=int, default=PORT)
-    ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--browser", action="store_true", help="use the default browser, not a window")
+    ap.add_argument("--no-window", "--no-browser", action="store_true", help="only run the server")
+    ap.add_argument("--wait-port", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
     STATE["port"] = a.port
     url = f"http://127.0.0.1:{a.port}/"
@@ -880,9 +931,9 @@ def main():
             srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
             break
         except OSError:
-            if not a.no_browser:
+            if not (a.wait_port or a.no_window):
                 print(f"WiiTTP PC is already running: {url}")
-                webbrowser.open(url)
+                show(url, a.browser)
                 return
             time.sleep(0.5)
     if srv is None:
@@ -908,11 +959,20 @@ def main():
             print(f"Update available: {srv.updater.latest['version']}")
 
     threading.Thread(target=background, daemon=True).start()
-    print(f"WiiTTP PC {VERSION} on {url}  (close this window to quit)")
-    if not a.no_browser:
-        webbrowser.open(url)
+    print(f"WiiTTP PC {VERSION} on {url}")
+    if a.no_window:
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        return
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    if show(url, a.browser):
+        os._exit(0)
+    # Browser mode: keep serving until the page's Quit button or Ctrl+C.
     try:
-        srv.serve_forever()
+        while True:
+            time.sleep(3600)
     except KeyboardInterrupt:
         pass
 

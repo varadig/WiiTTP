@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds the WiiTTP PC binary with PyInstaller (pip install pyinstaller).
+"""Builds the WiiTTP PC binary with PyInstaller (pip install pyinstaller pywebview).
 
   python pc/build.py [--version 1.2.0]
 
@@ -34,7 +34,7 @@ def main():
     work = os.path.join(ROOT, "build", "pc")
     dist = os.path.join(ROOT, "dist")
     ui = os.path.join(ROOT, "data", "index.html")
-    subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile", "--console",
+    subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile", "--windowed",
                     "--name", "WiiTTP-PC", "--distpath", work, "--workpath", work, "--specpath", work,
                     "--paths", os.path.join(ROOT, "pc"),
                     "--add-data", f"{ui}{os.pathsep}.",

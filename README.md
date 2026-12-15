@@ -6,12 +6,15 @@ file manager in the browser lets you browse, upload, download, copy, move, renam
 
 ## PC app (this computer's drives next to the Wii's)
 
-A browser page served by the Wii cannot see the PC's disks, so `WiiTTP-PC` runs the same file manager
-on `http://127.0.0.1:8095` and adds this computer's drives (local, removable, mapped network drives;
+A browser page served by the Wii cannot see the PC's disks, so `WiiTTP-PC` shows the same file manager
+in its own window (WebView2 on Windows; `--browser` uses the default browser instead) and adds this
+computer's drives (local, removable, mapped network drives;
 type a UNC path such as `//server/share/` in the path bar). F5/F6 between a PC panel and a Wii panel
 copy or move directly; Enter opens a PC file with its default program.
 
-- Start `WiiTTP-PC-windows-x64.exe` (from the GitHub release). It finds the Wii through the ARP cache
+- Start `WiiTTP-PC-windows-x64.exe` (the page served by the Wii has a download button for it).
+  Closing the window quits the app; it serves the UI on `http://127.0.0.1:8095`, and without
+  WebView2 it opens that address in the browser and shows a `Quit PC app` button. It finds the Wii through the ARP cache
   (`Wii address` in the toolbar sets it by hand) and remembers it in `%APPDATA%\WiiTTP\pc.json`.
 - The page comes from the Wii when the Wii runs the same or a newer version, otherwise the copy
   built into the app is used, so a `boot.dol` update also updates the PC app's UI.
@@ -19,7 +22,7 @@ copy or move directly; Enter opens a PC file with its default program.
   `Update PC app` button appears. It downloads the new binary, swaps it in and restarts.
 - It listens only on 127.0.0.1, rejects other `Host` headers, and changes files only for requests that
   carry `X-WiiTTP: 1` (which other web sites cannot send without a CORS preflight it never grants).
-- Build: `pip install pyinstaller && python pc/build.py` (version from the Makefile) →
+- Build: `pip install pyinstaller pywebview && python pc/build.py` (version from the Makefile) →
   `dist/WiiTTP-PC-windows-x64.exe`. Run from source: `python pc/wiittp_pc.py [--wii IP]`.
   CI builds it on every push and attaches it to `v*` releases; macOS and Linux go in the job's matrix.
 
