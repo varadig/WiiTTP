@@ -410,7 +410,7 @@ static void route_list(int s, request_t *r)
 	}
 
 	DIR *d = opendir(dir);
-	if (!d && storage_recover(dir))
+	if (!d && errno != ENOENT && storage_recover(dir))
 		d = opendir(dir);
 	if (!d) {
 		send_error(s, 404, "cannot open directory");

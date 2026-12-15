@@ -154,16 +154,30 @@ static int device_alive(int i)
 {
 	static u8 sector[4096] ATTRIBUTE_ALIGN(32);
 	const DISC_INTERFACE *io = io_of(i);
-	return io->isInserted() && io->readSectors(0, 1, sector);
+	/* A flash stick can be busy for a moment after a large write; one failed read
+	 * must not trigger a remount, which is far riskier than waiting. */
+	for (int t = 0; t < 3; t++) {
+		if (t)
+			usleep(500000);
+		if (io->isInserted() && io->readSectors(0, 1, sector))
+			return 1;
+	}
+	return 0;
 }
 
 static int remount(int i)
 {
 	drive_t *d = &drives[i];
 	printf("\n %s stopped responding, remounting...\n", d->root);
-	unmount(d);
+	/* Shut the device down first: fatUnmount flushes libfat's dirty cache, and every
+	 * write to a dead USB drive retries with multi-second timeouts, which locks the
+	 * app up for minutes. A closed device fails those writes at once. */
+	printf(" closing the device...\n");
 	io_of(i)->shutdown();
+	printf(" unmounting...\n");
+	unmount(d);
 	usleep(500000);
+	printf(" mounting again...\n");
 	d->mounted = i == 0 ? fatMountSimple(d->name, io_of(i)) : mount_usb(d);
 	if (d->mounted)
 		update_space(d);
