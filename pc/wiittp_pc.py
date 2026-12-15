@@ -1139,7 +1139,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def r_agent_show(self):
         """A second start of the app brings this window forward instead of opening another one."""
-        win = STATE.get("win")
+        win = STATE.get("win") if STATE["window"] else None
         if win is not None:
             try:
                 win.restore()
@@ -1324,8 +1324,23 @@ def open_window(url):
         return True
     except Exception:  # noqa: BLE001 - any engine failure means: use the browser instead
         LOG.warning("native window unavailable; using the browser", exc_info=True)
-        STATE["window"] = False
+        STATE["window"], STATE["win"] = False, None
         return False
+
+
+def selftest():
+    """Run by CI on the packaged binary: fails when a module the window needs was not bundled."""
+    try:
+        import webview  # noqa: F401
+        if WIN:
+            import clr  # noqa: F401  (pythonnet, used by pywebview's WinForms/WebView2 backend)
+            import webview.platforms.winforms  # noqa: F401
+        "wii.local".encode("idna")
+    except Exception:  # noqa: BLE001
+        LOG.exception("selftest failed")
+        return 1
+    LOG.info("selftest passed")
+    return 0
 
 
 def focus_running(port):
@@ -1355,8 +1370,12 @@ def main():
     ap.add_argument("--no-window", "--no-browser", action="store_true", help="only run the server")
     ap.add_argument("--wait-port", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--debug", action="store_true", help="log every request")
+    ap.add_argument("--selftest", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
     setup_logging(a.debug)
+    if a.selftest:
+        logging.shutdown()
+        os._exit(selftest())
     STATE["port"] = a.port
     url = f"http://127.0.0.1:{a.port}/"
     cleanup_old_binary()

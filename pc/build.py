@@ -38,6 +38,11 @@ def main():
                     "--name", "WiiTTP-PC", "--distpath", work, "--workpath", work, "--specpath", work,
                     "--paths", os.path.join(ROOT, "pc"),
                     "--add-data", f"{ui}{os.pathsep}.",
+                    # pythonnet loads .NET through clr_loader, which needs cffi's compiled backend;
+                    # PyInstaller does not see that import on every Python version.
+                    "--hidden-import", "_cffi_backend",
+                    "--collect-all", "clr_loader",
+                    "--collect-all", "pythonnet",
                     os.path.join(ROOT, "pc", "wiittp_pc.py")], check=True)
 
     os.makedirs(dist, exist_ok=True)
