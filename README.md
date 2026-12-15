@@ -88,7 +88,7 @@ docker run --rm -v "$PWD:/src" -w /src devkitpro/devkitppc make
 | Method | Endpoint | Notes |
 |---|---|---|
 | GET | `/` | web UI |
-| GET | `/info[?refresh=1]` | drives and free/total space (free space is cached; `refresh=1` rescans, which is slow on big FAT32 disks) |
+| GET | `/info[?refresh=1]` | drives and free/total space. Free space is measured at start and then adjusted by each write and delete; `refresh=1` measures again (slow on big FAT32 disks) and remounts a drive that dropped off |
 | GET | `/list?path=sd:/dir/` | `{"ok":true,"path":..,"entries":[{"name","dir","size","mtime"}]}` |
 | GET | `/download?path=..` | streamed; supports `Range: bytes=N-` for resume |
 | POST/PUT | `/upload?path=sd:/dir/file.bin` | raw body (`Content-Length` required) **or** `multipart/form-data`; if the path ends in `/`, the name comes from `name=` or the multipart filename |

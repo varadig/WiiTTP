@@ -127,6 +127,7 @@ int fsop_rename(const char *src, const char *dst, int overwrite)
 			return -EEXIST;
 		if (unlink(dst) != 0)
 			return neg_errno(EIO);
+		storage_account(dst, (s64)st_size64(&st));
 	}
 	return rename(src, dst) == 0 ? 0 : neg_errno(EIO);
 }
@@ -171,8 +172,11 @@ static int copy_file(u64 size)
 		}
 		if (op.exists == FSOP_FAIL)
 			return -EEXIST;
-		if (op.move && op.same_drive && unlink(s_dst) != 0)
-			return neg_errno(EIO);
+		if (op.move && op.same_drive) {
+			if (unlink(s_dst) != 0)
+				return neg_errno(EIO);
+			storage_account(s_dst, (s64)st_size64(&st));
+		}
 	}
 
 	if (op.move && op.same_drive) {
@@ -228,8 +232,11 @@ static int copy_file(u64 size)
 		return rc;
 	}
 	op.st->files++;
-	if (op.move && unlink(s_src) != 0)
-		return neg_errno(EIO);
+	if (op.move) {
+		if (unlink(s_src) != 0)
+			return neg_errno(EIO);
+		storage_account(s_src, (s64)size);
+	}
 	return 0;
 }
 
@@ -309,8 +316,12 @@ static int delete_any(size_t len, int depth)
 	struct stat st;
 	if (stat(s_src, &st) != 0)
 		return -ENOENT;
-	if (!S_ISDIR(st.st_mode))
-		return unlink(s_src) == 0 ? 0 : neg_errno(EIO);
+	if (!S_ISDIR(st.st_mode)) {
+		if (unlink(s_src) != 0)
+			return neg_errno(EIO);
+		storage_account(s_src, (s64)st_size64(&st));
+		return 0;
+	}
 	if (depth >= MAX_DEPTH)
 		return -ELOOP;
 	int rc = 0;

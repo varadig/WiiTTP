@@ -67,22 +67,40 @@ static int mount_usb(drive_t *d)
 	return 0;
 }
 
+/* A failed statvfs keeps the last known values rather than reporting an empty drive. */
 static void update_space(drive_t *d)
 {
 	struct statvfs v;
-	d->total = d->free = 0;
-	if (statvfs(d->root, &v) == 0) {
+	if (statvfs(d->root, &v) == 0 && v.f_blocks) {
 		u64 bs = v.f_frsize ? v.f_frsize : v.f_bsize;
 		d->total = bs * (u64)v.f_blocks;
 		d->free = bs * (u64)v.f_bfree;
 	}
 }
 
+static int remount(int i);
+
+/* Explicit rescan: also tries to bring back a drive that dropped off. */
 void storage_refresh(void)
 {
-	for (int i = 0; i < NDRIVES; i++)
-		if (drives[i].mounted)
+	for (int i = 0; i < NDRIVES; i++) {
+		if (!drives[i].mounted)
+			remount(i);
+		else
 			update_space(&drives[i]);
+	}
+}
+
+void storage_account(const char *path, s64 delta)
+{
+	for (int i = 0; i < NDRIVES; i++) {
+		drive_t *d = &drives[i];
+		if (!d->mounted || strncmp(path, d->root, strlen(d->root)))
+			continue;
+		s64 f = (s64)d->free + delta;
+		d->free = f < 0 ? 0 : (u64)f > d->total ? d->total : (u64)f;
+		return;
+	}
 }
 
 void storage_init(void)
@@ -258,8 +276,13 @@ int storage_delete(const char *p)
 	struct stat st;
 	if (stat(p, &st) != 0)
 		return -ENOENT;
-	int r = S_ISDIR(st.st_mode) ? rmdir(p) : unlink(p);
-	return r == 0 ? 0 : -(errno ? errno : EIO);
+	int dir = S_ISDIR(st.st_mode);
+	int r = dir ? rmdir(p) : unlink(p);
+	if (r != 0)
+		return -(errno ? errno : EIO);
+	if (!dir)
+		storage_account(p, (s64)st_size64(&st));
+	return 0;
 }
 
 int storage_mkdir(const char *p)
@@ -278,10 +301,17 @@ int storage_commit(const char *tmp, const char *target)
 {
 	/* FAT rename() will not overwrite an existing file. */
 	struct stat st;
+	u64 old = 0, add = 0;
 	if (stat(target, &st) == 0) {
 		if (S_ISDIR(st.st_mode))
 			return -EISDIR;
+		old = st_size64(&st);
 		unlink(target);
 	}
-	return rename(tmp, target) == 0 ? 0 : -(errno ? errno : EIO);
+	if (stat(tmp, &st) == 0)
+		add = st_size64(&st);
+	if (rename(tmp, target) != 0)
+		return -(errno ? errno : EIO);
+	storage_account(target, (s64)old - (s64)add);
+	return 0;
 }

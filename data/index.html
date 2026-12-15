@@ -23,10 +23,21 @@ button:hover,.btn:hover{border-color:var(--bar)}
 .pane{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--pane);border:1px solid var(--line)}
 .pane.drop{outline:2px dashed var(--bar);outline-offset:-3px}
 .drv{display:flex;gap:3px;align-items:center;padding:3px;border-bottom:1px solid var(--line)}
-.drv button{padding:1px 8px}
+.drv button{padding:1px 8px 3px;position:relative;overflow:hidden}
+.drv button s{position:absolute;left:0;bottom:0;height:2px;background:var(--mut);text-decoration:none}
+.drv button s.low,.meter b.low{background:var(--bad)}
+.drv button.off{opacity:.45;text-decoration:line-through}
+.cap{margin-left:auto;display:flex;align-items:center;gap:6px;min-width:0;color:var(--mut);font-size:12px;white-space:nowrap}
+.cap span{overflow:hidden;text-overflow:ellipsis}
+.meter{display:inline-block;width:70px;height:7px;border:1px solid var(--line);border-radius:2px;overflow:hidden;flex:none;background:var(--bg)}
+.meter b{display:block;height:100%;background:var(--bar)}
+.dlg table{border-collapse:collapse;font-variant-numeric:tabular-nums}
+.dlg td,.dlg th{padding:3px 8px;text-align:left;white-space:nowrap}
+.dlg th{color:var(--mut);font-weight:600;font-size:12px}
+.dlg td.r,.dlg th.r{text-align:right}
+.dlg .meter{width:120px}
 .drv i{width:1px;align-self:stretch;background:var(--line);margin:0 3px}
 .drv button.on{background:var(--bar);color:var(--barfg);border-color:var(--bar)}
-.drv small{color:var(--mut);margin-left:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .path{border:0;outline:0;width:100%;font:600 13px system-ui,sans-serif;padding:3px 6px;background:var(--off);color:var(--barfg)}
 .pane.act .path{background:var(--bar)}
 .hdr,.row{display:grid;grid-template-columns:minmax(0,1fr) 52px 88px 112px;padding:0 6px;column-gap:8px}
@@ -83,7 +94,7 @@ button:hover,.btn:hover{border-color:var(--bar)}
 "use strict";
 const $ = s => document.querySelector(s), enc = encodeURIComponent;
 const LS = "wiittp.tc";
-let drives = [], agent = null, active = 0, modal = false, ops = 0, qs = "", qsT = 0;
+let drives = [], allDrives = [], agent = null, active = 0, modal = false, ops = 0, qs = "", qsT = 0;
 
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 function fmt(n) { const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return (i ? n.toFixed(1) : n) + " " + u[i]; }
@@ -110,7 +121,7 @@ const A = () => P[active], O = () => P[1 - active];
 
 function buildPane(p) {
   const s = el("section", "pane"); p.el = s;
-  p.drv = el("div", "drv"); p.free = el("small");
+  p.drv = el("div", "drv"); p.free = el("div", "cap");
   p.inp = el("input", "path"); p.inp.spellcheck = false;
   p.inp.onkeydown = e => {
     if (e.key === "Enter") { e.preventDefault(); load(p, normPath(p.inp.value.trim())); p.list_.focus(); }
@@ -146,19 +157,27 @@ function buildPane(p) {
 
 function activate(i) { active = i; P.forEach(p => p.el.classList.toggle("act", p.i === i)); if (document.activeElement !== A().inp) A().list_.focus({ preventScroll: true }); save(); }
 
+function usedPct(d) { return d.total ? Math.min(100, Math.max(0, 100 - d.free / d.total * 100)) : 0; }
+function low(d) { return d.total && d.free / d.total < 0.1; }
+function meter(d) { const m = el("span", "meter"), b = el("b", low(d) ? "low" : null); b.style.width = usedPct(d).toFixed(1) + "%"; m.append(b); return m; }
+function spaceText(d) { return d.total ? fmt(d.free) + " free of " + fmt(d.total) + " \u00B7 " + Math.round(usedPct(d)) + "% used" : d.fs; }
+
 function renderDrives(p) {
   p.drv.textContent = "";
   let prev = null;
-  for (const d of drives) {
+  for (const d of allDrives) {
     if (prev && !!prev.local !== !!d.local) p.drv.append(el("i"));
     prev = d;
-    const b = el("button", p.path.startsWith(d.root) ? "on" : null, d.name);
-    b.title = (d.local ? "This PC, " : "Wii, ") + d.fs + (d.total ? ": " + fmt(d.free) + " free of " + fmt(d.total) : "");
-    b.onclick = () => load(p, d.root);
+    const b = el("button", d.mounted ? (p.path.startsWith(d.root) ? "on" : null) : "off", d.name);
+    b.title = (d.local ? "This PC, " : "Wii, ") + (d.mounted ? d.fs + (d.total ? ": " + spaceText(d) : "") : "not mounted (Drive info \u2192 Rescan tries again)");
+    if (d.mounted) { b.onclick = () => load(p, d.root); if (d.total) { const s = el("s", low(d) ? "low" : null); s.style.width = usedPct(d) + "%"; b.append(s); } }
+    else b.onclick = () => info();
     p.drv.append(b);
   }
   const d = driveOf(p.path);
-  p.free.textContent = d ? (d.total ? fmt(d.free) + " free of " + fmt(d.total) : d.fs) : drives.length ? "" : "No drive mounted";
+  p.free.textContent = "";
+  if (d && d.total) { p.free.append(meter(d), el("span", null, spaceText(d))); p.free.title = spaceText(d); }
+  else p.free.append(el("span", null, d ? d.fs : drives.length ? "" : "No drive mounted"));
   p.drv.append(p.free);
 }
 
@@ -227,7 +246,10 @@ async function load(p, path, keep) {
   p.inp.value = p.path; renderDrives(p);
 }
 
-async function reloadAll() { for (const p of P) { const c = curRow(p); await load(p, p.path, c && c.name); } }
+async function reloadAll() {
+  try { await loadDrives(0); } catch (e) {}
+  for (const p of P) { const c = curRow(p); await load(p, p.path, c && c.name); }
+}
 async function loadDrives(refresh) {
   const j = await api("GET", "/info" + (refresh ? "?refresh=1" : ""));
   agent = j.agent || null;
@@ -236,6 +258,7 @@ async function loadDrives(refresh) {
   w.hidden = !agent; u.hidden = !(agent && agent.update); $("#getpc").hidden = !!agent; $('#tb [data-c="quit"]').hidden = !(agent && agent.window === false);
   if (agent && agent.update) u.textContent = "Update PC app to v" + agent.update;
   if (agent && !j.version) msg(agent.wii_error || "Wii not found: use \u201CWii address\u201D", 1);
+  allDrives = j.drives;
   drives = j.drives.filter(d => d.mounted);
   P.forEach(renderDrives);
   return j;
@@ -486,13 +509,33 @@ async function driveMenu(i) {
   if (r) { activate(i); load(P[i], r.v); }
 }
 
+function driveTable() {
+  const t = el("table"), h = el("tr");
+  ["Drive", "Type", "", "Free", "Total", "Used"].forEach((x, k) => h.append(el("th", k > 2 ? "r" : null, x)));
+  t.append(h);
+  for (const d of allDrives) {
+    const r = el("tr"), m = el("td");
+    if (d.mounted && d.total) m.append(meter(d));
+    r.append(el("td", null, (d.local ? "PC " : "Wii ") + d.root), el("td", null, d.mounted ? d.fs : "not mounted"), m,
+      el("td", "r", d.mounted && d.total ? fmt(d.free) : ""), el("td", "r", d.mounted && d.total ? fmt(d.total) : ""),
+      el("td", "r", d.mounted && d.total ? Math.round(usedPct(d)) + "%" : ""));
+    t.append(r);
+  }
+  return t;
+}
+
 async function info() {
-  try {
-    msg("Rescanning free space (slow on big FAT32 disks)…");
-    const j = await loadDrives(1); msg("");
-    const pre = el("pre", "wrap", j.drives.map(d => d.root.padEnd(7) + (d.mounted ? d.fs.padEnd(6) + fmt(d.free).padStart(10) + " free of " + fmt(d.total) : "not mounted")).join("\n"));
-    await dialog({ title: "Drives (WiiTTP v" + j.version + ")", node: pre, buttons: [["Close", null]] });
-  } catch (e) { msg(e.message, 1); }
+  let j;
+  try { j = await loadDrives(0); } catch (e) { return msg(e.message, 1); }
+  for (;;) {
+    const r = await dialog({ title: "Drives" + (j.version ? " (WiiTTP v" + j.version + ")" : ""), node: driveTable(),
+      text: "Wii free space is measured at start and updated after each change. Rescan measures it again and remounts a drive that dropped off (slow on big FAT32 disks).",
+      buttons: [["Close", null], ["Rescan", "rescan"]] });
+    if (!r) return;
+    msg("Rescanning drives\u2026");
+    try { j = await loadDrives(1); msg(""); } catch (e) { return msg(e.message, 1); }
+    await reloadAll();
+  }
 }
 
 async function wiiAddress() {

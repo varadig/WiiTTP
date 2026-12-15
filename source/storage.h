@@ -16,6 +16,9 @@ typedef struct {
 void storage_init(void);
 void storage_shutdown(void);
 void storage_refresh(void);
+/* Adjusts the cached free space after a write (delta < 0) or delete (delta > 0); a full
+ * statvfs walks the whole FAT, which takes seconds on a big disk. */
+void storage_account(const char *path, s64 delta);
 int  storage_count(void);
 const drive_t *storage_get(int i);
 
