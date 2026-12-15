@@ -406,8 +406,37 @@ class Updater:
             os.remove(old)
         os.replace(exe, old)
         os.replace(new, exe)
-        flags = 0x00000010 if WIN else 0  # CREATE_NEW_CONSOLE
-        subprocess.Popen([exe, "--wait-port", "--port", str(STATE["port"])], creationflags=flags, close_fds=True)
+        subprocess.Popen([exe, "--wait-port", "--port", str(STATE["port"])], env=clean_env(), close_fds=True)
+
+
+def clean_env():
+    """Environment for starting another copy of the packaged app. Inherited PyInstaller variables
+    would make it run from this copy's unpacked files, which are deleted when this one exits."""
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("_PYI", "_MEIPASS")) and k != "WIITTP_RESPAWNED"}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
+def respawn_if_stale_bundle():
+    """Versions up to 1.3.2 start the updated app with their own PyInstaller variables, so it runs
+    from the old copy's unpacked files (missing modules, and deleted when the old copy exits).
+    The build stamps its version into the bundle; a different stamp means: start again cleanly."""
+    if not getattr(sys, "frozen", False) or os.environ.get("WIITTP_RESPAWNED"):
+        return
+    try:
+        with open(os.path.join(sys._MEIPASS, "wiittp-version.txt"), encoding="utf-8") as f:
+            stamp = f.read().strip()
+    except (AttributeError, OSError):
+        stamp = ""
+    if stamp == VERSION:
+        return
+    LOG.warning("running from another copy's files (stamp %r, this is %s); starting again", stamp, VERSION)
+    env = clean_env()
+    env["WIITTP_RESPAWNED"] = "1"
+    subprocess.Popen([sys.executable] + sys.argv[1:], env=env, close_fds=True)
+    logging.shutdown()
+    os._exit(0)
 
 
 def cleanup_old_binary():
@@ -1373,6 +1402,7 @@ def main():
     ap.add_argument("--selftest", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
     setup_logging(a.debug)
+    respawn_if_stale_bundle()
     if a.selftest:
         logging.shutdown()
         os._exit(selftest())

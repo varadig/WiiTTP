@@ -32,12 +32,17 @@ def main():
         f.write(f'VERSION = "{a.version}"\n')
 
     work = os.path.join(ROOT, "build", "pc")
+    os.makedirs(work, exist_ok=True)
+    stamp = os.path.join(work, "wiittp-version.txt")
+    with open(stamp, "w", encoding="utf-8") as f:
+        f.write(a.version)
     dist = os.path.join(ROOT, "dist")
     ui = os.path.join(ROOT, "data", "index.html")
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile", "--windowed",
                     "--name", "WiiTTP-PC", "--distpath", work, "--workpath", work, "--specpath", work,
                     "--paths", os.path.join(ROOT, "pc"),
                     "--add-data", f"{ui}{os.pathsep}.",
+                    "--add-data", f"{stamp}{os.pathsep}.",
                     # pythonnet loads .NET through clr_loader, which needs cffi's compiled backend;
                     # PyInstaller does not see that import on every Python version.
                     "--hidden-import", "_cffi_backend",
