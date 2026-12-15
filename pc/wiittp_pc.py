@@ -10,6 +10,7 @@ Everything else is the Python 3 standard library.
 """
 import argparse
 import ctypes
+import encodings.idna  # noqa: F401 - socket name lookups need it; PyInstaller misses it otherwise
 import getpass
 import http.client
 import json
@@ -20,6 +21,7 @@ import platform
 import re
 import shutil
 import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -113,7 +115,9 @@ class Wii:
                 r = c.getresponse()
                 data = r.read()
             except OSError as e:
-                LOG.warning("Wii %s %s failed: %r", method, url, e)
+                # /info failures are reported once by refresh(); polling must not flood the log
+                LOG.log(logging.DEBUG if url.startswith("/info") else logging.WARNING,
+                        "Wii %s %s failed: %r", method, url, e)
                 raise OpError(502, f"Wii not reachable ({e})")
             finally:
                 c.close()
@@ -765,7 +769,10 @@ class Server(ThreadingHTTPServer):
     def server_bind(self):
         if WIN:
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
+        # HTTPServer.server_bind would also resolve the machine's name (getfqdn), which is slow
+        # and failed in the packaged app; the name is never used.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1130,8 +1137,24 @@ class Handler(BaseHTTPRequestHandler):
         reveal(log_dir())
         self.send_json(200, {"ok": True})
 
+    def r_agent_show(self):
+        """A second start of the app brings this window forward instead of opening another one."""
+        win = STATE.get("win")
+        if win is not None:
+            try:
+                win.restore()
+                win.show()
+                win.on_top = True
+                win.on_top = False
+            except Exception:  # noqa: BLE001
+                LOG.warning("cannot bring the window forward", exc_info=True)
+        else:
+            webbrowser.open(f"http://127.0.0.1:{STATE['port']}/")
+        self.send_json(200, {"ok": True})
+
     def r_agent_quit(self):
         self.send_json(200, {"ok": True})
+        LOG.info("quit requested from the page")
         threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)), daemon=True).start()
 
     def r_agent_update_check(self):
@@ -1292,8 +1315,8 @@ def open_window(url):
     except (AttributeError, TypeError):
         pass
     try:
-        webview.create_window("WiiTTP", url, width=1280, height=800, min_size=(640, 420),
-                              background_color="#11151a")
+        STATE["win"] = webview.create_window("WiiTTP", url, width=1280, height=800, min_size=(640, 420),
+                                             background_color="#11151a")
         STATE["window"] = True
         # Force WebView2 on Windows: the old MSHTML engine cannot run the page.
         webview.start(gui="edgechromium" if WIN else None, private_mode=False,
@@ -1302,6 +1325,18 @@ def open_window(url):
     except Exception:  # noqa: BLE001 - any engine failure means: use the browser instead
         LOG.warning("native window unavailable; using the browser", exc_info=True)
         STATE["window"] = False
+        return False
+
+
+def focus_running(port):
+    """One app instance owns the server and the window; a second start only asks it to show itself."""
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c.request("POST", "/agent/show", headers={"X-WiiTTP": "1", "Content-Length": "0"})
+        ok = c.getresponse().status == 200
+        c.close()
+        return ok
+    except (OSError, http.client.HTTPException):
         return False
 
 
@@ -1333,8 +1368,9 @@ def main():
             break
         except OSError:
             if not (a.wait_port or a.no_window):
-                LOG.info("already running on %s; opening it", url)
-                show(url, a.browser)
+                LOG.info("already running on %s; bringing it forward", url)
+                if not focus_running(a.port):
+                    webbrowser.open(url)
                 return
             time.sleep(0.5)
     if srv is None:
@@ -1378,6 +1414,8 @@ def main():
         return
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     if show(url, a.browser):
+        LOG.info("window closed; exiting")
+        logging.shutdown()
         os._exit(0)
     # Browser mode: keep serving until the page's Quit button or Ctrl+C.
     try:
