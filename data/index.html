@@ -12,7 +12,8 @@ html,body{height:100%;margin:0}
 body{font:13px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg);overflow:hidden}
 #app{display:flex;flex-direction:column;height:100%}
 button{font:inherit;color:inherit;background:var(--btn);border:1px solid var(--line);border-radius:3px;padding:3px 9px;cursor:pointer}
-button:hover{border-color:var(--bar)}
+button:hover,.btn:hover{border-color:var(--bar)}
+.btn{color:inherit;text-decoration:none;background:var(--btn);border:1px solid var(--line);border-radius:3px;padding:3px 9px}
 #tb{display:flex;gap:4px;align-items:center;padding:4px 6px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
 #tb b{margin-right:8px;font-size:14px}
 #tb b span{font-weight:400;color:var(--mut);font-size:11px;margin-left:4px}
@@ -71,7 +72,7 @@ button:hover{border-color:var(--bar)}
 <body>
 <div id="app">
 <header id="tb"><b>WiiTTP<span id="ver"></span></b>
-<button data-c="refresh" title="Ctrl+R">Refresh</button><button data-c="mkdir">New folder</button><button data-c="copy">Copy</button><button data-c="move">Move</button><button data-c="rename">Rename</button><button data-c="del">Delete</button><button data-c="selp" title="+">Select…</button><button data-c="unselp" title="-">Unselect…</button><button data-c="upfiles">Upload files</button><button data-c="updir">Upload folder</button><button data-c="info">Drive info</button><button data-c="wii" hidden>Wii address</button><button data-c="update" hidden></button>
+<button data-c="refresh" title="Ctrl+R">Refresh</button><button data-c="mkdir">New folder</button><button data-c="copy">Copy</button><button data-c="move">Move</button><button data-c="rename">Rename</button><button data-c="del">Delete</button><button data-c="selp" title="+">Select…</button><button data-c="unselp" title="-">Unselect…</button><button data-c="upfiles">Upload files</button><button data-c="updir">Upload folder</button><button data-c="info">Drive info</button><button data-c="wii" hidden>Wii address</button><button data-c="update" hidden></button><a id="getpc" class="btn" href="https://github.com/varadig/WiiTTP/releases/latest/download/WiiTTP-PC-windows-x64.exe" title="Adds this computer's drives next to the Wii's" hidden>Download PC app (Windows)</a>
 <span id="msg"></span></header>
 <main id="panes"></main>
 <footer id="fk"></footer>
@@ -232,7 +233,7 @@ async function loadDrives(refresh) {
   agent = j.agent || null;
   $("#ver").textContent = (j.version ? "v" + j.version : "Wii offline") + (agent ? " \u00B7 PC " + agent.version : "");
   const w = $('#tb [data-c="wii"]'), u = $('#tb [data-c="update"]');
-  w.hidden = !agent; u.hidden = !(agent && agent.update);
+  w.hidden = !agent; u.hidden = !(agent && agent.update); $("#getpc").hidden = !!agent;
   if (agent && agent.update) u.textContent = "Update PC app to v" + agent.update;
   if (agent && !j.version) msg(agent.wii_error || "Wii not found: use \u201CWii address\u201D", 1);
   drives = j.drives.filter(d => d.mounted);
