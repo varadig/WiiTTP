@@ -129,7 +129,10 @@ int fsop_rename(const char *src, const char *dst, int overwrite)
 			return neg_errno(EIO);
 		storage_account(dst, (s64)st_size64(&st));
 	}
-	return rename(src, dst) == 0 ? 0 : neg_errno(EIO);
+	if (rename(src, dst) != 0)
+		return neg_errno(EIO);
+	note_written(dst);
+	return 0;
 }
 
 static int measure(size_t sl, int depth)

@@ -371,7 +371,9 @@ static void route_info(int s, request_t *r)
 		return;
 	memset(w, 0, sizeof *w);
 	w->s = s;
-	jw_raw(w, "{\"ok\":true,\"version\":\"" APP_VERSION "\",\"features\":[\"resume\",\"discovery\"],\"drives\":[");
+	jw_raw(w, "{\"ok\":true,\"version\":\"" APP_VERSION "\",\"features\":[\"resume\",\"discovery\",\"restart\"],\"self\":");
+	jw_str(w, g_self);
+	jw_raw(w, ",\"drives\":[");
 	for (int i = 0; i < storage_count(); i++) {
 		const drive_t *d = storage_get(i);
 		if (i)

@@ -8,6 +8,7 @@
   wiittp.py HOST mkdir sd:/apps/new
   wiittp.py HOST cp    sd:/apps/foo  usb:/apps/foo   (on the Wii, folders recursively)
   wiittp.py HOST mv    sd:/a.dol     sd:/apps/a.dol  (rename on one drive, else copy + delete)
+  wiittp.py HOST update boot.dol     (replace WiiTTP on every drive, then restart it via HBC)
 
 put/get/rm/mkdir use the raw TCP protocol on port 8081; ls, cp, mv and rm -r use HTTP.
 """
@@ -18,6 +19,7 @@ import socket
 import struct
 import sys
 import time
+import zlib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -196,6 +198,81 @@ def copy(host, src, dst, move, exists):
         print(f"{last['files']} file(s), {last['skipped']} skipped (already existed)")
 
 
+def http_json(host, path):
+    with urllib.request.urlopen(f"http://{host}{path}", timeout=TIMEOUT) as r:
+        return json.load(r)
+
+
+def up(host):
+    try:
+        http_json(host, "/info")
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def wiiload(host, data, args):
+    """Sends a .dol to the Homebrew Channel (wiiload 0.5), which starts it with `args`."""
+    packed = zlib.compress(data, 6)
+    argv = b"".join(a.encode() + b"\0" for a in args)
+    with socket.create_connection((host, 4299), timeout=10) as s:
+        s.sendall(b"HAXX" + bytes([0, 5]) + struct.pack(">HLL", len(argv), len(packed), len(data)))
+        s.sendall(packed)
+        s.sendall(argv)
+
+
+def update(host, local):
+    """Uploads boot.dol to every drive's copy of WiiTTP, the running one last; the Wii then exits to
+    the Homebrew Channel, which gets the new build through wiiload and starts it."""
+    info = http_json(host, "/info")
+    me = info.get("self") or ""
+    rel = me.split(":/", 1)[1] if ":/" in me else "apps/WiiTTP/boot.dol"
+    targets = []
+    for d in info["drives"]:
+        if not d["mounted"]:
+            continue
+        path = d["root"] + rel
+        folder = path.rsplit("/", 1)[0] + "/"
+        try:
+            names = [e["name"].lower() for e in http_json(host, "/list?path=" + urllib.parse.quote(folder, safe=""))["entries"]]
+        except (OSError, ValueError):
+            continue
+        if "boot.dol" in names and path.lower() != me.lower():
+            targets.append(path)
+    if me:
+        targets.append(me)
+    data = open(local, "rb").read()
+    for t in targets:
+        req = urllib.request.Request(f"http://{host}/upload?path=" + urllib.parse.quote(t, safe=""),
+                                     data=data, method="PUT", headers={"Content-Type": "application/octet-stream"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            json.load(r)
+        print(f"{t}: {len(data)} bytes")
+    if not me or "restart" not in info.get("features", []):
+        print("this WiiTTP build does not restart itself: start it again from the Homebrew Channel")
+        return
+    t0 = time.time()
+    while time.time() - t0 < 15 and up(host):
+        time.sleep(0.5)
+    for _ in range(40):
+        try:
+            wiiload(host, data, [me])
+            break
+        except OSError:
+            time.sleep(1.5)
+    else:
+        raise WiiError("the Homebrew Channel did not accept the new build; start WiiTTP there by hand")
+    t0 = time.time()
+    while time.time() - t0 < 60:
+        try:
+            v = http_json(host, "/info")["version"]
+            print(f"WiiTTP {v} is running again")
+            return
+        except (OSError, ValueError):
+            time.sleep(1)
+    raise WiiError("the new build was sent but WiiTTP did not answer within a minute")
+
+
 def ls(host, remote):
     url = f"http://{host}/list?path={urllib.parse.quote(remote, safe='')}"
     with urllib.request.urlopen(url, timeout=TIMEOUT) as r:
@@ -212,6 +289,7 @@ def main():
     p = sub.add_parser("put"); p.add_argument("local"); p.add_argument("remote")
     g = sub.add_parser("get"); g.add_argument("remote"); g.add_argument("local", nargs="?")
     r = sub.add_parser("rm"); r.add_argument("-r", action="store_true", help="delete a folder with its contents"); r.add_argument("remote")
+    sub.add_parser("update").add_argument("local", help="new boot.dol")
     for name in ("cp", "mv"):
         c = sub.add_parser(name); c.add_argument("src"); c.add_argument("dst")
         c.add_argument("--exists", choices=("fail", "overwrite", "skip"), default="fail", help="when a target file exists")
@@ -226,6 +304,8 @@ def main():
             get(a.host, a.remote, a.local)
         elif a.cmd == "rm":
             rm_tree(a.host, a.remote) if a.r else rm(a.host, a.remote)
+        elif a.cmd == "update":
+            update(a.host, a.local)
         elif a.cmd in ("cp", "mv"):
             copy(a.host, a.src, a.dst, a.cmd == "mv", a.exists)
         elif a.cmd == "mkdir":

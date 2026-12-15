@@ -22,6 +22,7 @@ import re
 import shutil
 import socket
 import socketserver
+import struct
 import subprocess
 import sys
 import threading
@@ -29,6 +30,7 @@ import time
 import urllib.parse
 import urllib.request
 import webbrowser
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
@@ -40,6 +42,7 @@ REPO = "varadig/WiiTTP"
 ASSETS = {"win32": "WiiTTP-PC-windows-x64.exe"}
 PORT = 8095
 DISCOVERY_PORT = 8082
+WIILOAD_PORT = 4299
 CHUNK = 64 * 1024
 WII_TIMEOUT = 30
 FAT_MAX = 0xFFFFFFFF
@@ -361,6 +364,45 @@ def errno_of(e):
     if getattr(e, "errno", 0) == 28:
         return OpError(507, "disk full")
     return OpError(500, e.strerror or str(e))
+
+
+# ------------------------------------------------------------- self update
+
+def wiiload(host, data, args):
+    """Sends a .dol to the Homebrew Channel (wiiload protocol 0.5), which starts it with `args`."""
+    packed = zlib.compress(data, 6)
+    argv = b"".join(a.encode("utf-8") + b"\0" for a in args)
+    with socket.create_connection((host.split(":")[0], WIILOAD_PORT), timeout=10) as s:
+        s.sendall(b"HAXX" + bytes([0, 5]) + struct.pack(">HLL", len(argv), len(packed), len(data)))
+        for i in range(0, len(packed), CHUNK):
+            s.sendall(packed[i:i + CHUNK])
+        s.sendall(argv)
+
+
+def is_self(wii, path):
+    me = (wii.info or {}).get("self") or ""
+    return bool(me) and path.replace("\\", "/").lower() == me.lower()
+
+
+def restart_wii(wii, data, self_path):
+    """The Wii app exits to the Homebrew Channel once its own boot.dol was replaced; send the new
+    build back to HBC so it starts again without anyone touching the Wii."""
+    def run():
+        host = wii.host
+        LOG.info("%s was replaced; restarting it through the Homebrew Channel", self_path)
+        t0 = time.time()
+        while time.time() - t0 < 15 and probe(host, 1):
+            time.sleep(0.5)
+        for _ in range(40):
+            try:
+                wiiload(host, data, [self_path])
+                LOG.info("new boot.dol sent to the Homebrew Channel (%d bytes)", len(data))
+                return
+            except OSError:
+                time.sleep(1.5)
+        LOG.warning("the Homebrew Channel did not accept the new build; start WiiTTP there by hand")
+
+    threading.Thread(target=run, daemon=True, name="wii-restart").start()
 
 
 # ------------------------------------------------------------------- update
@@ -752,6 +794,9 @@ class CopyJob:
                 if self.exists != "overwrite":
                     raise OpError(409, "already exists: " + t)
             self.transfer(s, t, size)
+            if self.b.wii_side and not self.a.wii_side and is_self(self.wii, t) and size < 32 << 20:
+                with open(s, "rb") as f:
+                    restart_wii(self.wii, f.read(), t)
             self.st["files"] += 1
             if self.move:
                 self.retry(self.a.remove, s)
@@ -908,6 +953,8 @@ class Handler(BaseHTTPRequestHandler):
                 if self.headers.get("Range"):
                     hdrs["Range"] = self.headers["Range"]
                 if body_len is not None:
+                    target = self.q.get("path", "")
+                    keep = [] if is_self(self.wii, target) and body_len < 32 << 20 and "offset" not in self.q else None
                     c.putrequest(self.command, self.path)
                     c.putheader("Content-Type", "application/octet-stream")
                     c.putheader("Content-Length", str(body_len))
@@ -918,12 +965,16 @@ class Handler(BaseHTTPRequestHandler):
                         if not b:
                             raise Cancelled()
                         c.send(b)
+                        if keep is not None:
+                            keep.append(b)
                         left -= len(b)
                 else:
                     if self.command != "GET":
                         hdrs["Content-Length"] = "0"
                     c.request(self.command, self.path, headers=hdrs)
                 r = c.getresponse()
+                if body_len is not None and keep is not None and r.status < 300:
+                    restart_wii(self.wii, b"".join(keep), target)
             except OSError as e:
                 c.close()
                 raise OpError(502, f"Wii not reachable ({e})")

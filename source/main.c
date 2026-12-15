@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <gccore.h>
 #include <wiiuse/wpad.h>
 
@@ -90,6 +91,9 @@ static void wait_for_exit(void)
 int main(int argc, char **argv)
 {
 	ui_init();
+	/* HBC passes the full path, e.g. "usb:/apps/WiiTTP/boot.dol" (wiiload passes what we send). */
+	if (argc > 0 && argv && argv[0] && strstr(argv[0], ":/") && strlen(argv[0]) < MAX_PATH_LEN)
+		snprintf(g_self, sizeof g_self, "%s", argv[0]);
 	for (int i = 0; i < MAX_PARKED; i++)
 		parked[i].s = -1;
 	printf("\n %s v%s - SD/USB file server\n", APP_NAME, APP_VERSION);
@@ -178,6 +182,10 @@ int main(int argc, char **argv)
 			}
 		}
 		discovery_poll(us);
+		if (g_restart) {
+			printf("\n %s was replaced: restarting through the loader...\n", g_self);
+			break;
+		}
 		if (!served)
 			storage_watchdog();
 		if (!served)

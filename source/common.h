@@ -26,5 +26,10 @@
 
 extern volatile int g_quit;
 extern volatile int g_poweroff;
+/* Path this boot.dol was started from (argv[0] from the loader), or "" if unknown. */
+extern char g_self[MAX_PATH_LEN];
+/* Set when an upload replaced g_self: the main loop exits to the loader so the new build runs. */
+extern volatile int g_restart;
+void note_written(const char *path);
 
 #endif

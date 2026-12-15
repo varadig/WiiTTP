@@ -313,5 +313,6 @@ int storage_commit(const char *tmp, const char *target)
 	if (rename(tmp, target) != 0)
 		return -(errno ? errno : EIO);
 	storage_account(target, (s64)old - (s64)add);
+	note_written(target);
 	return 0;
 }

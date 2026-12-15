@@ -146,6 +146,20 @@ python tools/wiittp.py 192.168.1.50 mv sd:/old.dol sd:/apps/foo/boot.dol
 python tools/wiittp.py 192.168.1.50 rm -r usb:/wbfs/Old\ Game\ [RABC01]
 ```
 
+## Updating WiiTTP on the Wii
+
+WiiTTP remembers the path it was started from (`argv[0]`, shown as `self` in `/info`). When an
+upload replaces that file, it finishes the request and exits to the Homebrew Channel. Whoever
+uploaded it then sends the new build back through HBC's wiiload service (TCP 4299), and HBC starts
+it: the PC app does this by itself, and so does
+
+```sh
+python tools/wiittp.py 192.168.1.50 update boot.dol   # every drive's copy, the running one last
+```
+
+Without either, the Wii waits in the Homebrew Channel; start WiiTTP there. The check is a path
+comparison after each completed upload, so it costs nothing while serving.
+
 ## Discovery (UDP port 8082)
 
 The Wii answers a datagram that starts with `WIITTP?` with `WIITTP/<version> http=80 raw=8081`, sent

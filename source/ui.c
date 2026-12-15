@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stdbool.h>
 #include <gccore.h>
 #include <wiiuse/wpad.h>
@@ -10,6 +11,14 @@
 
 volatile int g_quit = 0;
 volatile int g_poweroff = 0;
+volatile int g_restart = 0;
+char g_self[MAX_PATH_LEN];
+
+void note_written(const char *path)
+{
+	if (g_self[0] && !strcasecmp(path, g_self))
+		g_restart = 1;
+}
 
 static void *xfb;
 static GXRModeObj *rmode;
