@@ -30,6 +30,8 @@ typedef struct {
 	int refresh;
 	int exists;
 	int recursive;
+	int has_offset;
+	u64 offset;
 	long long content_length;
 	int chunked;
 	int has_range;
@@ -84,7 +86,10 @@ static void parse_query(request_t *r, char *q)
 				url_decode(r->to, sizeof r->to, eq + 1, vl);
 			else if (kl == 7 && !strncmp(q, "refresh", 7))
 				r->refresh = eq[1] == '1';
-			else if (kl == 9 && !strncmp(q, "recursive", 9))
+			else if (kl == 6 && !strncmp(q, "offset", 6)) {
+				r->has_offset = 1;
+				r->offset = strtoull(eq + 1, NULL, 10);
+			} else if (kl == 9 && !strncmp(q, "recursive", 9))
 				r->recursive = eq[1] == '1';
 			else if (kl == 9 && !strncmp(q, "overwrite", 9))
 				r->exists = eq[1] == '1' ? FSOP_OVERWRITE : FSOP_FAIL;
@@ -366,7 +371,7 @@ static void route_info(int s, request_t *r)
 		return;
 	memset(w, 0, sizeof *w);
 	w->s = s;
-	jw_raw(w, "{\"ok\":true,\"version\":\"" APP_VERSION "\",\"drives\":[");
+	jw_raw(w, "{\"ok\":true,\"version\":\"" APP_VERSION "\",\"features\":[\"resume\",\"discovery\"],\"drives\":[");
 	for (int i = 0; i < storage_count(); i++) {
 		const drive_t *d = storage_get(i);
 		if (i)
@@ -684,7 +689,23 @@ static void route_upload(int s, request_t *r)
 			rc = 403;
 		} else {
 			snprintf(tmp, sizeof tmp, "%s.part", target);
-			int fd = storage_open_write(tmp);
+			int fd;
+			if (r->has_offset && r->offset > 0) {
+				/* Resume: append to the .part a dropped connection left behind. */
+				struct stat st;
+				u64 have = stat(tmp, &st) == 0 ? st_size64(&st) : 0;
+				if (have != r->offset) {
+					char b[96];
+					snprintf(b, sizeof b, "{\"ok\":false,\"error\":\"offset mismatch\",\"part\":%llu}",
+					         (unsigned long long)have);
+					send_json(s, 409, b);
+					sock_drain(s, DRAIN_MAX);
+					return;
+				}
+				fd = open(tmp, O_WRONLY | O_APPEND);
+			} else {
+				fd = storage_open_write(tmp);
+			}
 			if (fd < 0) {
 				rc = 500;
 			} else {
@@ -693,13 +714,16 @@ static void route_upload(int s, request_t *r)
 				close(fd);
 				rc = x == XFER_OK ? 0 : x == XFER_EDISK ? 507 : -1;
 				remaining = x == XFER_EDISK ? r->content_length - (long long)written : 0;
+				if (r->has_offset)
+					written += r->offset;
 			}
 		}
 	}
 
 	if (rc == 507)
 		storage_recover(target);
-	if (rc != 0 && tmp[0])
+	/* A dropped connection keeps the .part so the client can resume with offset=. */
+	if (rc != 0 && tmp[0] && !(rc == -1 && !r->boundary[0]))
 		unlink(tmp);
 
 	if (rc == 0) {

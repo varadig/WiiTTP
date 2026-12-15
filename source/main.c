@@ -132,6 +132,7 @@ int main(int argc, char **argv)
 	 * One connection at a time: further clients wait in the listen backlog until
 	 * the current transfer completes, so IOS never juggles parallel streams.
 	 */
+	int failures = 0;
 	while (!g_quit) {
 		char peer[16];
 		int served = 0;
@@ -141,6 +142,31 @@ int main(int argc, char **argv)
 		int c;
 		while ((c = sock_accept(hs, peer, sizeof peer)) >= 0)
 			park(c, peer);
+		/* IOS sometimes loses the network (Wi-Fi drop, DHCP renewal): bring it back. */
+		failures = c == -2 ? failures + 1 : 0;
+		if (failures >= 30) {
+			failures = 0;
+			printf("\n Network lost, restarting it...\n");
+			for (int i = 0; i < MAX_PARKED; i++) {
+				sock_abort(parked[i].s);
+				parked[i].s = -1;
+			}
+			sock_abort(hs);
+			sock_abort(rs);
+			sock_abort(us);
+			hs = rs = us = -1;
+			wnet_stop();
+			while (!g_quit && (wnet_start(ip, sizeof ip) < 0 || (hs = tcp_listen(HTTP_PORT)) < 0)) {
+				for (int t = 0; t < 120 && !g_quit; t++) {
+					ui_poll();
+					VIDEO_WaitVSync();
+				}
+			}
+			rs = tcp_listen(RAW_PORT);
+			us = udp_listen(DISCOVERY_PORT);
+			printf(" Network is back: http://%s/\n\n", ip);
+			continue;
+		}
 		served = serve_parked();
 
 		if (rs >= 0 && !g_quit) {

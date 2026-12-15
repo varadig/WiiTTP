@@ -12,7 +12,7 @@ void wnet_stop(void);
 
 /* Non-blocking listening socket, or < 0. */
 int  tcp_listen(u16 port);
-/* Returns a client socket (non-blocking) or -1 if nobody is waiting. */
+/* Returns a client socket (non-blocking), -1 if nobody is waiting, -2 if the socket failed. */
 int  sock_accept(int ls, char *peer, size_t cap);
 void sock_close(int s);
 /* Non-blocking UDP socket for discovery, or < 0. */

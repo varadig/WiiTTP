@@ -13,6 +13,7 @@ body{font:13px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;background:var
 #app{display:flex;flex-direction:column;height:100%}
 button{font:inherit;color:inherit;background:var(--btn);border:1px solid var(--line);border-radius:3px;padding:3px 9px;cursor:pointer}
 button:hover,.btn:hover{border-color:var(--bar)}
+button.hot{background:var(--bar);color:var(--barfg);border-color:var(--bar)}
 .btn{color:inherit;text-decoration:none;background:var(--btn);border:1px solid var(--line);border-radius:3px;padding:3px 9px}
 #tb{display:flex;gap:4px;align-items:center;padding:4px 6px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
 #tb b{margin-right:8px;font-size:14px}
@@ -67,6 +68,8 @@ button:hover,.btn:hover{border-color:var(--bar)}
 .dlg{background:var(--pane);border:1px solid var(--line);border-top:4px solid var(--bar);min-width:min(420px,94vw);max-width:94vw;max-height:90vh;display:flex;flex-direction:column;padding:12px 14px;gap:8px;box-shadow:0 8px 30px #0005}
 .dlg h2{margin:0;font-size:14px}
 .dlg p{margin:0;word-break:break-all}
+.dlg textarea{font:inherit;width:100%;min-height:70px;resize:vertical;padding:4px 6px;background:var(--bg);color:var(--fg);border:1px solid var(--line)}
+.dlg pre.rep{max-height:40vh;font-size:11px}
 .dlg input,.dlg select{font:inherit;padding:4px 6px;width:100%;background:var(--bg);color:var(--fg);border:1px solid var(--line)}
 .dlg label{color:var(--mut);font-size:12px}
 .dlg .btns{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:4px}
@@ -83,7 +86,7 @@ button:hover,.btn:hover{border-color:var(--bar)}
 <body>
 <div id="app">
 <header id="tb"><b>WiiTTP<span id="ver"></span></b>
-<button data-c="refresh" title="Ctrl+R">Refresh</button><button data-c="mkdir">New folder</button><button data-c="copy">Copy</button><button data-c="move">Move</button><button data-c="rename">Rename</button><button data-c="del">Delete</button><button data-c="selp" title="+">Select…</button><button data-c="unselp" title="-">Unselect…</button><button data-c="upfiles">Upload files</button><button data-c="updir">Upload folder</button><button data-c="info">Drive info</button><button data-c="wii" hidden>Wii address</button><button data-c="update" hidden></button><button data-c="quit" hidden>Quit PC app</button><a id="getpc" class="btn" href="https://github.com/varadig/WiiTTP/releases/latest/download/WiiTTP-PC-windows-x64.exe" title="Adds this computer's drives next to the Wii's" hidden>Download PC app (Windows)</a>
+<button data-c="refresh" title="Ctrl+R">Refresh</button><button data-c="mkdir">New folder</button><button data-c="copy">Copy</button><button data-c="move">Move</button><button data-c="rename">Rename</button><button data-c="del">Delete</button><button data-c="selp" title="+">Select…</button><button data-c="unselp" title="-">Unselect…</button><button data-c="upfiles">Upload files</button><button data-c="updir">Upload folder</button><button data-c="info">Drive info</button><button data-c="wii" hidden>Wii address</button><button data-c="update" hidden></button><button data-c="quit" hidden>Quit PC app</button><button data-c="report" hidden>Report a problem</button><a id="getpc" class="btn" href="https://github.com/varadig/WiiTTP/releases/latest/download/WiiTTP-PC-windows-x64.exe" title="Adds this computer's drives next to the Wii's" hidden>Download PC app (Windows)</a>
 <span id="msg"></span></header>
 <main id="panes"></main>
 <footer id="fk"></footer>
@@ -94,12 +97,19 @@ button:hover,.btn:hover{border-color:var(--bar)}
 "use strict";
 const $ = s => document.querySelector(s), enc = encodeURIComponent;
 const LS = "wiittp.tc";
-let drives = [], allDrives = [], agent = null, active = 0, modal = false, ops = 0, qs = "", qsT = 0;
+let drives = [], allDrives = [], agent = null, resumeOk = false, active = 0, modal = false, ops = 0, qs = "", qsT = 0;
 
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 function fmt(n) { const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return (i ? n.toFixed(1) : n) + " " + u[i]; }
 function num(n) { return n.toLocaleString(); }
-function msg(t, bad) { const m = $("#msg"); m.textContent = t || ""; m.className = bad ? "err" : ""; }
+function msg(t, bad) { const m = $("#msg"); m.textContent = t || ""; m.className = bad ? "err" : ""; if (bad && t) logUi("warning", t); }
+/* In the PC app, errors the page shows or hits are written to the app's log for problem reports. */
+function logUi(level, text) {
+  if (!agent) return;
+  fetch("/agent/log", { method: "POST", headers: { "X-WiiTTP": "1", "Content-Type": "application/json" }, body: JSON.stringify({ level, msg: String(text).slice(0, 4000) }) }).catch(() => {});
+}
+window.addEventListener("error", e => logUi("error", (e.message || "error") + (e.filename ? " at " + e.lineno + ":" + e.colno : "") + (e.error && e.error.stack ? "\n" + e.error.stack : "")));
+window.addEventListener("unhandledrejection", e => logUi("error", "unhandled rejection: " + (e.reason && (e.reason.stack || e.reason.message) || e.reason)));
 function pad(n) { return String(n).padStart(2, "0"); }
 function date(t) { if (!t) return ""; const d = new Date(t * 1000); return d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate()) + " " + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes()); }
 function ext(e) { if (e.dir) return ""; const i = e.name.lastIndexOf("."); return i > 0 ? e.name.slice(i + 1) : ""; }
@@ -113,7 +123,45 @@ let chain = Promise.resolve();
 function q(fn) { const p = chain.then(fn); chain = p.catch(() => {}); return p; }
 async function jsonOf(r) { let j = {}; try { j = await r.json(); } catch (e) {} if (!r.ok || j.ok === false) throw new Error(j.error || "HTTP " + r.status); return j; }
 const HDR = { "X-WiiTTP": "1" };
-function api(method, url) { return q(async () => jsonOf(await fetch(url, { method, headers: method === "GET" ? {} : HDR }))); }
+function api(method, url) {
+  return q(async () => {
+    let r;
+    try { r = await fetch(url, { method, headers: method === "GET" ? {} : HDR }); }
+    catch (e) { watchWii(); throw new Error("connection to the Wii lost"); }
+    if (r.status === 502) watchWii();
+    return jsonOf(r);
+  });
+}
+const sleep = ms => new Promise(res => setTimeout(res, ms));
+/* True once the Wii answers again (through the PC app, /info then carries its version). */
+async function wiiUp() {
+  try { const j = await (await fetch("/info")).json(); return !!(j.ok && (!j.agent || j.version)); } catch (e) { return false; }
+}
+let watching = false;
+async function watchWii() {
+  if (watching) return;
+  watching = true;
+  msg("Connection to the Wii lost \u2014 reconnecting\u2026", 1);
+  while (!(await wiiUp())) await sleep(3000);
+  watching = false;
+  msg("Connection to the Wii is back");
+  if (!ops) await reloadAll();
+}
+/* Inside an operation: waits for the Wii, showing it in the progress dialog. */
+async function waitWii(pr, what) {
+  for (let n = 1; ; n++) {
+    if (pr.cancelled) throw new Error("Cancelled");
+    pr.set("Connection lost \u2014 waiting for the Wii (" + n + ")\u2026  " + what, 0, 0);
+    if (await wiiUp()) return;
+    await sleep(2000);
+  }
+}
+async function partSize(path) {
+  const i = path.lastIndexOf("/"), dir = path.slice(0, i + 1), name = (path.slice(i + 1) + ".part").toLowerCase();
+  const j = await api("GET", "/list?path=" + enc(dir));
+  const e = j.entries.find(e => !e.dir && e.name.toLowerCase() === name);
+  return e ? e.size : 0;
+}
 
 /* ------------------------------------------------------------- panels */
 const P = [0, 1].map(i => ({ i, path: "", list: [], rows: [], cur: 0, sel: new Set(), sort: "name", desc: false }));
@@ -255,10 +303,12 @@ async function loadDrives(refresh) {
   agent = j.agent || null;
   $("#ver").textContent = (j.version ? "v" + j.version : "Wii offline") + (agent ? " \u00B7 PC " + agent.version : "");
   const w = $('#tb [data-c="wii"]'), u = $('#tb [data-c="update"]');
-  w.hidden = !agent; u.hidden = !(agent && agent.update); $("#getpc").hidden = !!agent; $('#tb [data-c="quit"]').hidden = !(agent && agent.window === false);
-  if (agent && agent.update) u.textContent = "Update PC app to v" + agent.update;
+  w.hidden = !agent; u.hidden = !agent; $("#getpc").hidden = !!agent; $('#tb [data-c="quit"]').hidden = !(agent && agent.window === false); $('#tb [data-c="report"]').hidden = !agent;
+  if (agent) { u.textContent = agent.update ? "Update to v" + agent.update : "Check for updates"; u.classList.toggle("hot", !!agent.update); }
   if (agent && !j.version) msg(agent.wii_error || "Wii not found: use \u201CWii address\u201D", 1);
   allDrives = j.drives;
+  resumeOk = (j.features || []).includes("resume");
+  if (agent && !j.version) watchWii();
   drives = j.drives.filter(d => d.mounted);
   P.forEach(renderDrives);
   return j;
@@ -306,9 +356,9 @@ function dialog(o) {
     m.onkeydown = e => {
       e.stopPropagation();
       if (e.key === "Escape") { e.preventDefault(); done(null); }
-      else if (e.key === "Enter" && e.target.tagName !== "BUTTON") { e.preventDefault(); done(btns[0][1]); }
+      else if (e.key === "Enter" && e.target.tagName !== "BUTTON" && e.target.tagName !== "TEXTAREA") { e.preventDefault(); done(btns[0][1]); }
       else if (e.key === "Tab") {
-        const f = [...d.querySelectorAll("input,select,button")], i = f.indexOf(document.activeElement);
+        const f = [...d.querySelectorAll("input,select,textarea,button")], i = f.indexOf(document.activeElement);
         e.preventDefault(); f[(i + (e.shiftKey ? -1 : 1) + f.length) % f.length].focus();
       }
     };
@@ -437,7 +487,9 @@ async function copyMove(move) {
     pr.set(x.src, 0, 0, n, todo.length);
     try {
       const res = await streamOp("/" + verb.toLowerCase() + "?path=" + enc(x.src) + "&to=" + enc(x.dst) + "&exists=" + x.mode,
-        j => pr.set(j.file + "  →  " + x.dst, j.done, j.total, n, todo.length), ac);
+        j => j.state === "reconnecting"
+          ? pr.set("Connection lost \u2014 waiting for the Wii (" + j.attempt + ")\u2026  " + j.file, j.done, j.total, n, todo.length)
+          : pr.set(j.file + "  \u2192  " + x.dst, j.done, j.total, n, todo.length), ac);
       files += res.files; skipped += res.skipped; n++;
       p.sel.delete(x.e.name);
     } catch (e) { err = pr.cancelled ? "Cancelled" : x.src + ": " + e.message; break; }
@@ -546,9 +598,33 @@ async function wiiAddress() {
   catch (e) { msg(e.message, 1); }
 }
 
+async function report() {
+  let j;
+  try { j = await api("GET", "/agent/report"); } catch (e) { return msg(e.message, 1); }
+  const box = el("div"), note = el("textarea"), pre = el("pre", "rep", j.text);
+  note.placeholder = "What did you do, and what went wrong?";
+  box.style.cssText = "display:flex;flex-direction:column;gap:6px";
+  box.append(note, el("label", null, "The report below goes to a public GitHub issue. Your user name, computer name, home folder and IP addresses are masked; check the rest before sending."), pre);
+  const r = await dialog({ title: "Report a problem", node: box, buttons: [["Save report and open GitHub issue", "issue"], ["Save report only", "save"], ["Open log folder", "logs"], ["Close", null]] });
+  if (!r) return;
+  try {
+    if (r.v === "logs") return void await api("POST", "/agent/logs");
+    const res = await q(async () => jsonOf(await fetch("/agent/report/save", { method: "POST", headers: { "X-WiiTTP": "1", "Content-Type": "application/json" }, body: JSON.stringify({ note: note.value, issue: r.v === "issue" }) })));
+    msg("Report saved: " + res.path + (r.v === "issue" ? " \u2014 attach it to the GitHub issue that just opened" : ""));
+  } catch (e) { msg(e.message, 1); }
+}
+
 async function updateApp() {
-  if (!agent || !agent.update) return;
-  const r = await dialog({ title: "Update", text: "Download WiiTTP PC v" + agent.update + " and restart it? The page reloads by itself.", ok: "Update" });
+  if (!agent) return;
+  msg("Checking for updates\u2026");
+  let c;
+  try { c = await api("POST", "/agent/update/check"); } catch (e) { return msg(e.message, 1); }
+  agent.update = c.latest;
+  loadDrives(0).catch(() => {});
+  if (!c.latest) return msg(c.error ? "Update check failed: " + c.error : "WiiTTP PC v" + c.current + " is the latest version", !!c.error);
+  if (!c.packaged) return msg("v" + c.latest + " is available; running from source, so update with git pull", 1);
+  msg("");
+  const r = await dialog({ title: "Update", text: "Update WiiTTP PC from v" + c.current + " to v" + c.latest + "? It downloads the new version, replaces this program file and restarts.", ok: "Update" });
   if (!r) return;
   msg("Downloading the update…");
   try { await api("POST", "/agent/update"); } catch (e) { return msg(e.message, 1); }
@@ -598,8 +674,9 @@ function xhrUpload(url, f, onp, st) {
     x.setRequestHeader("X-WiiTTP", "1");
     x.setRequestHeader("Content-Type", "application/octet-stream");
     x.upload.onprogress = e => onp(e.loaded);
-    x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch (e) {} x.status >= 200 && x.status < 300 ? res(j) : rej(new Error(j.error || "HTTP " + x.status)); };
-    x.onerror = () => rej(new Error("connection lost"));
+    const fail = (m, net) => { const e = new Error(m); e.net = net; rej(e); };
+    x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch (e) {} x.status >= 200 && x.status < 300 ? res(j) : fail(j.error || "HTTP " + x.status, x.status === 502); };
+    x.onerror = () => fail("connection lost", true);
     x.onabort = () => rej(new Error("Cancelled"));
     x.send(f);
   }));
@@ -614,14 +691,30 @@ async function upload(p, out) {
   let done = 0, n = 0, err = null;
   try {
     for (const d of out.dirs.sort((a, b) => a.split("/").length - b.split("/").length)) {
-      if (pr.cancelled) throw new Error("Cancelled");
-      pr.set("Creating " + d, 0, 0, 0, total);
-      await api("POST", "/mkdir?path=" + enc(base + d));
+      for (;;) {
+        if (pr.cancelled) throw new Error("Cancelled");
+        pr.set("Creating " + d, 0, 0, 0, total);
+        try { await api("POST", "/mkdir?path=" + enc(base + d)); break; }
+        catch (e) { if (!/connection|reachable/i.test(e.message)) throw e; await waitWii(pr, d); }
+      }
     }
     for (const x of out.files) {
-      if (pr.cancelled) throw new Error("Cancelled");
-      pr.set(x.rel, 0, x.f.size, done, total);
-      await xhrUpload("/upload?path=" + enc(base + x.rel), x.f, l => pr.set(x.rel, l, x.f.size, done + l, total), pr);
+      let off = 0, tries = 0;
+      for (;;) {
+        if (pr.cancelled) throw new Error("Cancelled");
+        pr.set(x.rel, off, x.f.size, done + off, total);
+        try {
+          await xhrUpload("/upload?path=" + enc(base + x.rel) + (off ? "&offset=" + off : ""), off ? x.f.slice(off) : x.f,
+            l => pr.set(x.rel, off + l, x.f.size, done + off + l, total), pr);
+          break;
+        } catch (e) {
+          if (!e.net || pr.cancelled || ++tries > 20) throw e;
+          await waitWii(pr, x.rel);
+          /* A Wii with resume support kept the .part: continue from its end. */
+          off = resumeOk ? await partSize(base + x.rel).catch(() => 0) : 0;
+          if (off > x.f.size) off = 0;
+        }
+      }
       done += x.f.size; n++;
     }
   } catch (e) { err = e.message; }
@@ -632,7 +725,7 @@ async function upload(p, out) {
 
 /* ------------------------------------------------------------- keyboard */
 const CMD = {
-  refresh, mkdir, rename, del, view, info, wii: wiiAddress, update: updateApp,
+  refresh, mkdir, rename, del, view, info, wii: wiiAddress, update: updateApp, report,
   quit: async () => { if (!await dialog({ title: "Quit", text: "Stop WiiTTP PC?", ok: "Quit" })) return; try { await api("POST", "/agent/quit"); } catch (e) {} msg("WiiTTP PC stopped; you can close this tab"); },
   copy: () => copyMove(0), move: () => copyMove(1),
   selp: () => selPattern(1), unselp: () => selPattern(0),
@@ -694,6 +787,7 @@ window.addEventListener("beforeunload", e => { if (ops) { e.preventDefault(); e.
   (st.p || []).forEach((s, i) => { if (P[i] && s) { P[i].sort = s.sort || "name"; P[i].desc = !!s.desc; P[i].path = s.path || ""; } });
   activate(st.active === 1 ? 1 : 0);
   try { await loadDrives(0); } catch (e) { return msg("Cannot reach the Wii: " + e.message, 1); }
+  if (agent) { setTimeout(() => loadDrives(0).catch(() => {}), 8000); setInterval(() => { if (!ops) loadDrives(0).catch(() => {}); }, 30 * 60000); }
   if (!drives.length) return msg("No SD card or USB drive mounted", 1);
   const wiiD = drives.filter(d => !d.local), pcD = drives.filter(d => d.local);
   const def = i => (i === 0 ? wiiD[0] || pcD[0] : pcD[0] || wiiD[1] || wiiD[0]).root;

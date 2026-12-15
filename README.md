@@ -19,8 +19,15 @@ copy or move directly; Enter opens a PC file with its default program.
   `%APPDATA%\WiiTTP\pc.json`; `Wii address` in the toolbar sets it by hand.
 - The page comes from the Wii when the Wii runs the same or a newer version, otherwise the copy
   built into the app is used, so a `boot.dol` update also updates the PC app's UI.
-- On start the app checks the latest GitHub release of `varadig/WiiTTP`; when it is newer, an
-  `Update PC app` button appears. It downloads the new binary, swaps it in and restarts.
+- `Check for updates` (toolbar) asks GitHub for the latest release of `varadig/WiiTTP`; when it is
+  newer the button reads `Update to vX`, and one click downloads the new binary, replaces the running
+  file and restarts it.
+- When the connection to the Wii drops, transfers wait for it (searching the network again if its
+  address changed) and continue where they stopped: downloads with `Range`, uploads with `offset=`.
+- Logs: `%APPDATA%\WiiTTP\logs\wiittp-pc.log` (rotated, 5 × 1 MB; `--debug` logs every request).
+  Errors in the page are logged there too. `Report a problem` saves a report with user name,
+  computer name, home folder and IP addresses masked, and opens a prefilled GitHub issue to attach
+  it to.
 - It listens only on 127.0.0.1, rejects other `Host` headers, and changes files only for requests that
   carry `X-WiiTTP: 1` (which other web sites cannot send without a CORS preflight it never grants).
 - Build: `pip install pyinstaller pywebview && python pc/build.py` (version from the Makefile) →
@@ -91,7 +98,7 @@ docker run --rm -v "$PWD:/src" -w /src devkitpro/devkitppc make
 | GET | `/info[?refresh=1]` | drives and free/total space. Free space is measured at start and then adjusted by each write and delete; `refresh=1` measures again (slow on big FAT32 disks) and remounts a drive that dropped off |
 | GET | `/list?path=sd:/dir/` | `{"ok":true,"path":..,"entries":[{"name","dir","size","mtime"}]}` |
 | GET | `/download?path=..` | streamed; supports `Range: bytes=N-` for resume |
-| POST/PUT | `/upload?path=sd:/dir/file.bin` | raw body (`Content-Length` required) **or** `multipart/form-data`; if the path ends in `/`, the name comes from `name=` or the multipart filename |
+| POST/PUT | `/upload?path=sd:/dir/file.bin[&offset=N]` | raw body (`Content-Length` required) **or** `multipart/form-data`; if the path ends in `/`, the name comes from `name=` or the multipart filename. `offset=N` resumes: the body is appended to `file.bin.part`, which must be exactly N bytes (409 with `"part":<size>` otherwise) |
 | DELETE/POST | `/delete?path=..[&recursive=1]` | file or empty directory; `recursive=1` deletes a folder with its contents |
 | POST | `/mkdir?path=..` | |
 | POST | `/rename?path=..&to=..[&overwrite=1]` | same drive only; 409 if `to` exists |
@@ -111,7 +118,10 @@ curl -C - -o game.wbfs "http://WII_IP/download?path=usb:/wbfs/game.wbfs"
 ```
 
 Uploads are written to `<file>.part` and renamed only when complete, so a dropped connection never
-leaves a truncated file under the real name.
+leaves a truncated file under the real name. When the connection drops during a raw-body upload the
+`.part` is kept, and the upload can continue with `offset=<size of the .part>` (the web UI and the PC
+app do this by themselves; `/info` lists `"resume"` in `features`). If the Wii's network stops
+working, WiiTTP restarts it and keeps serving.
 
 ## Raw TCP (port 8081)
 

@@ -10,9 +10,13 @@ Everything else is the Python 3 standard library.
 """
 import argparse
 import ctypes
+import getpass
 import http.client
 import json
+import logging
+import logging.handlers
 import os
+import platform
 import re
 import shutil
 import socket
@@ -37,6 +41,8 @@ DISCOVERY_PORT = 8082
 CHUNK = 64 * 1024
 WII_TIMEOUT = 30
 FAT_MAX = 0xFFFFFFFF
+ISSUES = f"https://github.com/{REPO}/issues/new"
+LOG = logging.getLogger("wiittp")
 WIN = os.name == "nt"
 NO_WINDOW = 0x08000000 if WIN else 0
 
@@ -107,6 +113,7 @@ class Wii:
                 r = c.getresponse()
                 data = r.read()
             except OSError as e:
+                LOG.warning("Wii %s %s failed: %r", method, url, e)
                 raise OpError(502, f"Wii not reachable ({e})")
             finally:
                 c.close()
@@ -123,8 +130,40 @@ class Wii:
             self.info = self.json("GET", "/info" + ("?refresh=1" if rescan else ""), timeout=4 if not rescan else 120)
             self.error = None
         except OpError as e:
+            if self.error != e.msg:
+                LOG.warning("Wii %s unreachable: %s", self.host, e.msg)
             self.info, self.error = None, e.msg
         return self.info
+
+    def wait_back(self, on_wait=None, limit=300):
+        """Waits until the Wii answers again, looking for it on the network in case its address
+        changed. on_wait(attempt) may raise Cancelled. False after `limit` seconds."""
+        t0, last_search, n = time.time(), 0.0, 0
+        while time.time() - t0 < limit:
+            if self.host and probe(self.host, 2):
+                self.refresh()
+                if self.info:
+                    LOG.info("Wii %s is back after %.0f s", self.host, time.time() - t0)
+                    return True
+            n += 1
+            if on_wait:
+                on_wait(n)
+            if time.time() - last_search > 20:
+                last_search = time.time()
+                for ip in udp_discover(rounds=1):
+                    if ip != self.host and probe(ip, 2):
+                        LOG.info("Wii moved from %s to %s", self.host, ip)
+                        self.host = ip
+                        cfg = load_config()
+                        cfg["wii"] = ip
+                        save_config(cfg)
+                        break
+            time.sleep(2)
+        LOG.warning("Wii did not come back within %d s", limit)
+        return False
+
+    def resumable(self):
+        return "resume" in (self.info or {}).get("features", [])
 
     def roots(self):
         if self.info:
@@ -204,10 +243,14 @@ def udp_discover(timeout=1.2, rounds=3):
 
 def discover():
     """The Wii's UDP discovery first; older builds without it are found through the ARP cache."""
-    for ip in udp_discover():
+    found = udp_discover()
+    LOG.info("UDP discovery answers: %s", found or "none")
+    for ip in found:
         if probe(ip, 3):
             return ip
-    return arp_discover()
+    ip = arp_discover()
+    LOG.info("ARP discovery: %s", ip or "nothing found")
+    return ip
 
 
 def arp_discover():
@@ -320,23 +363,28 @@ def errno_of(e):
 
 class Updater:
     def __init__(self):
-        self.latest = None
+        self.latest, self.error = None, None
         self.asset = ASSETS.get(sys.platform)
 
     def check(self):
-        if VERSION == "dev" or not self.asset:
+        self.error = None
+        if not self.asset:
+            self.error = "no build for this system"
             return
         try:
             req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
                                          headers={"User-Agent": "WiiTTP-PC", "Accept": "application/vnd.github+json"})
             with urllib.request.urlopen(req, timeout=10) as r:
                 j = json.load(r)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as e:
+            LOG.info("update check failed: %r", e)
+            self.error = str(e)
             return
         tag = j.get("tag_name", "").lstrip("v")
         url = next((a["browser_download_url"] for a in j.get("assets", []) if a.get("name") == self.asset), None)
-        if url and vtuple(tag) > vtuple(VERSION):
-            self.latest = {"version": tag, "url": url}
+        newer = url and (VERSION == "dev" or vtuple(tag) > vtuple(VERSION))
+        self.latest = {"version": tag, "url": url} if newer else None
+        LOG.info("update check: current %s, latest release %s", VERSION, tag or "?")
 
     def apply(self):
         """A running .exe cannot be overwritten on Windows, but it can be renamed."""
@@ -346,6 +394,7 @@ class Updater:
             raise OpError(400, "no update available")
         exe = sys.executable
         new, old = exe + ".new", exe + ".old"
+        LOG.info("updating %s -> %s from %s", VERSION, self.latest["version"], self.latest["url"])
         req = urllib.request.Request(self.latest["url"], headers={"User-Agent": "WiiTTP-PC"})
         with urllib.request.urlopen(req, timeout=60) as r, open(new, "wb") as f:
             shutil.copyfileobj(r, f, CHUNK)
@@ -411,27 +460,44 @@ class LocalSide(Side):
     def mkdir(self, p):
         os.makedirs(p, exist_ok=True)
 
-    def read(self, p, size):
+    def part_size(self, p):
+        try:
+            return os.path.getsize(p + ".part")
+        except OSError:
+            return 0
+
+    def read(self, p, size, offset=0):
         with open(p, "rb") as f:
+            f.seek(offset)
             while True:
                 b = f.read(CHUNK)
                 if not b:
                     return
                 yield b
 
-    def write(self, p, size, chunks):
+    def write(self, p, size, chunks, offset=0):
         tmp = p + ".part"
         try:
-            with open(tmp, "wb") as f:
+            with open(tmp, "ab" if offset else "wb") as f:
+                if offset and f.tell() != offset:
+                    raise OpError(409, "offset mismatch")
                 for b in chunks:
                     f.write(b)
             os.replace(tmp, p)
-        except BaseException:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+        except OpError as e:
+            # A lost connection keeps the .part for the retry to append to.
+            if e.code != 502:
+                self.drop_part(p)
             raise
+        except BaseException:
+            self.drop_part(p)
+            raise
+
+    def drop_part(self, p):
+        try:
+            os.remove(p + ".part")
+        except OSError:
+            pass
 
     def remove(self, p):
         os.remove(p)
@@ -466,41 +532,55 @@ class WiiSide(Side):
     def names(self, p):
         try:
             return {n.lower() for n, _, _ in self.listdir(p)}
-        except OpError:
+        except OpError as e:
+            if e.code == 502:
+                raise
             return set()
 
     def mkdir(self, p):
         self.wii.json("POST", "/mkdir?path=" + urllib.parse.quote(p, safe=""))
 
-    def read(self, p, size):
+    def part_size(self, p):
+        parent, name = p.rsplit("/", 1)
+        try:
+            for n, d, sz in self.listdir(parent + "/" if parent.endswith(":") else parent):
+                if not d and n.lower() == (name + ".part").lower():
+                    return sz
+        except OpError:
+            pass
+        return 0
+
+    def read(self, p, size, offset=0):
         with self.wii.lock:
             c = self.wii.conn()
             try:
-                c.request("GET", "/download?path=" + urllib.parse.quote(p, safe=""))
+                c.request("GET", "/download?path=" + urllib.parse.quote(p, safe=""),
+                          headers={"Range": f"bytes={offset}-"} if offset else {})
                 r = c.getresponse()
-                if r.status != 200:
-                    raise OpError(r.status, "Wii: cannot read " + p)
-                left = size
+                if r.status != (206 if offset else 200):
+                    raise OpError(r.status if r.status >= 400 else 502, "Wii: cannot read " + p)
+                left = size - offset
                 while left > 0:
                     b = r.read(min(CHUNK, left))
                     if not b:
                         raise OpError(502, "connection to the Wii lost")
                     left -= len(b)
                     yield b
-            except OSError as e:
+            except (OSError, http.client.HTTPException) as e:
                 raise OpError(502, f"connection to the Wii lost ({e})")
             finally:
                 c.close()
 
-    def write(self, p, size, chunks):
+    def write(self, p, size, chunks, offset=0):
         if size > FAT_MAX and self.wii.fs_of(p) == "FAT":
             raise OpError(413, "file too large for FAT32 (4 GB limit)")
         with self.wii.lock:
             c = self.wii.conn()
             try:
-                c.putrequest("POST", "/upload?path=" + urllib.parse.quote(p, safe=""))
+                c.putrequest("POST", "/upload?path=" + urllib.parse.quote(p, safe="") +
+                             (f"&offset={offset}" if offset else ""))
                 c.putheader("Content-Type", "application/octet-stream")
-                c.putheader("Content-Length", str(size))
+                c.putheader("Content-Length", str(size - offset))
                 c.endheaders()
                 for b in chunks:
                     c.send(b)
@@ -508,7 +588,7 @@ class WiiSide(Side):
                 j = json.loads(r.read() or b"{}")
                 if r.status >= 300:
                     raise OpError(r.status, j.get("error") or f"Wii answered HTTP {r.status}")
-            except (OSError, ValueError) as e:
+            except (OSError, ValueError, http.client.HTTPException) as e:
                 raise OpError(502, f"connection to the Wii lost ({e})")
             finally:
                 c.close()
@@ -530,6 +610,8 @@ class CopyJob:
         self.a, self.b = Side.of(h.wii, self.src), Side.of(h.wii, self.dst)
         self.st = {"files": 0, "skipped": 0, "done": 0, "total": 0}
         self.cur, self.last = self.src, 0.0
+        self.wii = h.wii
+        self.reconnects = 0
 
     def emit(self, force=False):
         t = time.time()
@@ -540,6 +622,49 @@ class CopyJob:
             self.h.chunk({"file": self.cur, **self.st})
         except OSError:
             raise Cancelled()
+
+    def wait_for_wii(self, err):
+        """Called when the connection to the Wii broke: waits for it, keeping the page informed."""
+        self.reconnects += 1
+        if self.reconnects > 20:
+            raise err
+        LOG.warning("connection to the Wii lost during %s (%s); waiting for it", self.cur, err.msg)
+
+        def tick(n):
+            try:
+                self.h.chunk({"file": self.cur, "state": "reconnecting", "attempt": n, **self.st})
+            except OSError:
+                raise Cancelled()
+
+        if not self.wii.wait_back(tick):
+            raise OpError(502, "the Wii did not come back; the copy can be started again to continue")
+
+    def retry(self, fn, *args):
+        while True:
+            try:
+                return fn(*args)
+            except OpError as e:
+                if e.code != 502:
+                    raise
+                self.wait_for_wii(e)
+
+    def transfer(self, s, t, size):
+        """Copies one file; after a dropped connection it continues where the target's .part ends."""
+        base, offset = self.st["done"], 0
+        while True:
+            try:
+                self.b.write(t, size, self.progress(self.a.read(s, size, offset)), offset)
+                return
+            except OpError as e:
+                if e.code != 502:
+                    raise
+                self.wait_for_wii(e)
+                resumable = not self.b.wii_side or self.wii.resumable()
+                offset = self.retry(self.b.part_size, t) if resumable else 0
+                if offset > size:
+                    offset = 0
+                LOG.info("resuming %s at %d of %d bytes", t, offset, size)
+                self.st["done"] = base + offset
 
     def plan(self, path, rel, out, depth=0):
         if depth > 32:
@@ -580,11 +705,11 @@ class CopyJob:
             t = self.dst + ("/" + rel if rel else "")
             self.cur = s
             if d:
-                self.b.mkdir(t)
+                self.retry(self.b.mkdir, t)
                 continue
             parent = t.rsplit("/", 1)[0]
             if parent not in seen:
-                seen[parent] = self.b.names(parent + "/" if parent.endswith(":") else parent)
+                seen[parent] = self.retry(self.b.names, parent + "/" if parent.endswith(":") else parent)
             if t.rsplit("/", 1)[1].lower() in seen[parent]:
                 if self.exists == "skip":
                     self.st["skipped"] += 1
@@ -593,14 +718,31 @@ class CopyJob:
                     continue
                 if self.exists != "overwrite":
                     raise OpError(409, "already exists: " + t)
-            self.b.write(t, size, self.progress(self.a.read(s, size)))
+            self.transfer(s, t, size)
             self.st["files"] += 1
             if self.move:
-                self.a.remove(s)
+                self.retry(self.a.remove, s)
         if self.move and top[0]:
             for rel, d, _ in reversed(items):
                 if d:
                     self.a.rmdir(self.src + ("/" + rel if rel else ""))
+
+    def discard_partial(self):
+        """A cancelled copy leaves no .part behind on either side."""
+        cur = self.cur
+        if cur == self.src:
+            t = self.dst
+        elif cur.startswith(self.src + "/"):
+            t = self.dst + cur[len(self.src):]
+        else:
+            return
+        try:
+            if self.b.wii_side:
+                self.wii.json("POST", "/delete?path=" + urllib.parse.quote(t + ".part", safe=""))
+            else:
+                self.b.drop_part(t)
+        except (OpError, OSError):
+            pass
 
     def progress(self, chunks):
         for b in chunks:
@@ -614,12 +756,28 @@ class CopyJob:
 STATE = {"port": PORT, "window": False}
 
 
+class Server(ThreadingHTTPServer):
+    """Windows lets a second socket bind a port with SO_REUSEADDR, so two app instances would
+    share 8095 and split requests between them; an exclusive bind makes the second one fail."""
+    allow_reuse_address = not WIN
+    daemon_threads = True
+
+    def server_bind(self):
+        if WIN:
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "WiiTTP-PC/" + VERSION
 
     def log_message(self, fmt, *args):
-        sys.stdout.write("%s %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
+        LOG.debug("http: " + fmt, *args)
+
+    def log_request(self, code="-", size="-"):
+        level = logging.WARNING if isinstance(code, int) and code >= 400 else logging.DEBUG
+        LOG.log(level, "%s %s -> %s", self.command, self.path, code)
 
     @property
     def wii(self):
@@ -675,12 +833,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_err(404, "no such endpoint")
             fn()
         except OpError as e:
+            LOG.warning("%s %s: %s %s", self.command, self.path, e.code, e.msg)
             self.send_err(e.code, e.msg)
         except (ConnectionError, BrokenPipeError, Cancelled):
-            pass
+            LOG.info("%s %s: client went away", self.command, self.path)
         except OSError as e:
             e2 = errno_of(e)
+            LOG.warning("%s %s: %r", self.command, self.path, e)
             self.send_err(e2.code, e2.msg)
+        except Exception:  # noqa: BLE001 - a bug must reach the log, not kill the thread silently
+            LOG.exception("%s %s crashed", self.command, self.path)
+            try:
+                self.send_err(500, "internal error (details are in the log)")
+            except OSError:
+                pass
 
     do_GET = do_POST = do_PUT = do_DELETE = handle_any
 
@@ -779,6 +945,7 @@ class Handler(BaseHTTPRequestHandler):
         drives = (info or {}).get("drives", []) + local_drives()
         up = self.server.updater.latest
         self.send_json(200, {"ok": True, "version": (info or {}).get("version", ""), "drives": drives,
+                             "features": (info or {}).get("features", []),
                              "agent": {"version": VERSION, "update": up["version"] if up else None,
                                        "wii": self.wii.host, "wii_error": self.wii.error,
                                        "window": STATE["window"]}})
@@ -889,11 +1056,20 @@ class Handler(BaseHTTPRequestHandler):
             job.run()
             self.chunk({"ok": True, **job.st})
         except Cancelled:
+            LOG.info("%s %s -> %s cancelled by the client after %s", "move" if move else "copy", p, t, job.st)
+            job.discard_partial()
             return
         except OpError as e:
+            LOG.warning("%s %s -> %s failed at %s: %s (%s)", "move" if move else "copy", p, t, job.cur, e.msg, job.st)
             self.chunk({"ok": False, "error": e.msg, **job.st})
         except OSError as e:
+            LOG.warning("%s %s -> %s failed at %s: %r (%s)", "move" if move else "copy", p, t, job.cur, e, job.st)
             self.chunk({"ok": False, "error": errno_of(e).msg, **job.st})
+        except Exception:  # noqa: BLE001
+            LOG.exception("%s %s -> %s crashed at %s", "move" if move else "copy", p, t, job.cur)
+            self.chunk({"ok": False, "error": "internal error (details are in the log)", **job.st})
+        else:
+            LOG.info("%s %s -> %s done: %s", "move" if move else "copy", p, t, job.st)
         self.end_chunked()
 
     def r_move(self):
@@ -920,9 +1096,49 @@ class Handler(BaseHTTPRequestHandler):
         save_config(cfg)
         self.send_json(200, {"ok": True, "host": host})
 
+    def body_json(self, limit=16384):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > limit:
+            raise OpError(413, "too large")
+        try:
+            return json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            raise OpError(400, "bad JSON")
+
+    def r_agent_log(self):
+        """Errors the page shows or hits (JS exceptions) go into the same log."""
+        j = self.body_json()
+        LOG.log(logging.ERROR if j.get("level") == "error" else logging.WARNING, "ui: %s",
+                str(j.get("msg", ""))[:4000])
+        self.send_json(200, {"ok": True})
+
+    def r_agent_report(self):
+        self.send_json(200, {"ok": True, "text": build_report(self.wii), "logs": log_dir()})
+
+    def r_agent_report_save(self):
+        """Saves the report, opens its folder, and opens a prefilled GitHub issue."""
+        j = self.body_json(64 * 1024)
+        text = build_report(self.wii, j.get("note", ""))
+        path = save_report(text)
+        LOG.info("report saved to %s", path)
+        reveal(path)
+        if j.get("issue"):
+            webbrowser.open(issue_url(self.wii, j.get("note", ""), os.path.basename(path)))
+        self.send_json(200, {"ok": True, "path": path})
+
+    def r_agent_logs(self):
+        reveal(log_dir())
+        self.send_json(200, {"ok": True})
+
     def r_agent_quit(self):
         self.send_json(200, {"ok": True})
         threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)), daemon=True).start()
+
+    def r_agent_update_check(self):
+        up = self.server.updater
+        up.check()
+        self.send_json(200, {"ok": True, "current": VERSION, "latest": up.latest["version"] if up.latest else None,
+                             "packaged": bool(getattr(sys, "frozen", False)), "error": up.error})
 
     def r_agent_update(self):
         self.server.updater.apply()
@@ -930,14 +1146,139 @@ class Handler(BaseHTTPRequestHandler):
         threading.Thread(target=lambda: (time.sleep(0.5), os._exit(0)), daemon=True).start()
 
 
-def log_to_file():
-    """A windowed build has no console: keep the log next to the settings instead."""
-    if sys.stdout is None or sys.stderr is None:
-        p = os.path.join(os.path.dirname(config_path()), "pc.log")
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        f = open(p, "w", encoding="utf-8", buffering=1)
-        sys.stdout = sys.stdout or f
-        sys.stderr = sys.stderr or f
+def log_dir():
+    return os.path.join(os.path.dirname(config_path()), "logs")
+
+
+class _StreamToLog:
+    """Windowed builds have no console; stray prints and library output still end up in the log."""
+
+    def __init__(self, level):
+        self.level, self.buf = level, ""
+
+    def write(self, t):
+        self.buf += t
+        while "\n" in self.buf:
+            line, self.buf = self.buf.split("\n", 1)
+            if line.strip():
+                LOG.log(self.level, "%s", line.rstrip())
+        return len(t)
+
+    def flush(self):
+        pass
+
+    def isatty(self):
+        return False
+
+
+def setup_logging(debug=False):
+    os.makedirs(log_dir(), exist_ok=True)
+    fh = logging.handlers.RotatingFileHandler(os.path.join(log_dir(), "wiittp-pc.log"),
+                                              maxBytes=1_000_000, backupCount=4, encoding="utf-8")
+    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s [%(threadName)s] %(message)s"))
+    LOG.addHandler(fh)
+    LOG.setLevel(logging.DEBUG if debug else logging.INFO)
+    if sys.stderr is not None:
+        sh = logging.StreamHandler(sys.stderr)
+        sh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%H:%M:%S"))
+        LOG.addHandler(sh)
+    else:
+        sys.stderr = _StreamToLog(logging.WARNING)
+    if sys.stdout is None:
+        sys.stdout = _StreamToLog(logging.INFO)
+
+    sys.excepthook = lambda t, v, tb: LOG.critical("unhandled exception", exc_info=(t, v, tb))
+    threading.excepthook = lambda a: LOG.critical("unhandled exception in thread %s", a.thread and a.thread.name,
+                                                  exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
+    LOG.info("WiiTTP PC %s starting; %s; Python %s; %s", VERSION, platform.platform(), platform.python_version(),
+             "packaged" if getattr(sys, "frozen", False) else "from source")
+
+
+_IP = re.compile(r"\b(?!127\.0\.0\.1\b)\d{1,3}(?:\.\d{1,3}){3}\b")
+
+
+def redact(text):
+    """The report goes to a public issue tracker: mask what identifies the user or the network."""
+    home = os.path.expanduser("~")
+    for h in {home, home.replace("\\", "/")}:
+        if len(h) > 3:
+            text = re.sub(re.escape(h), "~", text, flags=re.I)
+    for word, mask in ((getpass.getuser(), "<user>"), (socket.gethostname(), "<computer>")):
+        if word and len(word) > 2:
+            text = re.sub(r"(?i)\b" + re.escape(word) + r"\b", mask, text)
+    return _IP.sub("<ip>", text)
+
+
+def log_tail(lines=400):
+    out = []
+    for name in ("wiittp-pc.log.1", "wiittp-pc.log"):
+        try:
+            with open(os.path.join(log_dir(), name), encoding="utf-8", errors="replace") as f:
+                out.extend(f.readlines())
+        except OSError:
+            pass
+    return "".join(out[-lines:])
+
+
+def environment(wii):
+    info = wii.info or {}
+    drives = ", ".join(f"{d['root']} {d.get('fs')}{'' if d.get('mounted') else ' (not mounted)'}"
+                       for d in info.get("drives", []))
+    return (f"WiiTTP PC: {VERSION} ({'packaged' if getattr(sys, 'frozen', False) else 'from source'})\n"
+            f"OS: {platform.platform()}\n"
+            f"Python: {platform.python_version()}\n"
+            f"Window: {'native' if STATE['window'] else 'browser'}\n"
+            f"Wii: {'WiiTTP ' + info['version'] if info else 'not reachable (' + str(wii.error) + ')'}\n"
+            f"Wii drives: {drives or '-'}\n")
+
+
+def build_report(wii, note=""):
+    text = ("WiiTTP PC problem report\n"
+            f"Created: {time.strftime('%Y-%m-%d %H:%M:%S %z')}\n\n"
+            + (f"What happened:\n{note.strip()}\n\n" if note.strip() else "")
+            + environment(wii) + "\n--- log (newest last) ---\n" + log_tail())
+    return redact(text)
+
+
+def save_report(text):
+    d = os.path.join(os.path.expanduser("~"), "Downloads")
+    if not os.path.isdir(d):
+        d = log_dir()
+    path = os.path.join(d, time.strftime("wiittp-report-%Y%m%d-%H%M%S.txt"))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return path
+
+
+def issue_url(wii, note, filename):
+    errors = [l.rstrip() for l in log_tail(2000).splitlines() if re.search(r"\b(WARNING|ERROR|CRITICAL)\b", l)][-15:]
+    body = redact(
+        "**What happened**\n\n" + (note.strip() or "<describe what you did and what went wrong>") + "\n\n"
+        "**Environment**\n\n```\n" + environment(wii) + "```\n\n"
+        "**Recent warnings and errors**\n\n```\n" + ("\n".join(errors) or "(none)") + "\n```\n\n"
+        f"Full report: please attach `{filename}` (saved in your Downloads folder; drag it into this box).\n")
+    title = "PC app: " + (note.strip().splitlines()[0][:80] if note.strip() else "problem report")
+    url = ISSUES + "?" + urllib.parse.urlencode({"title": redact(title), "body": body, "labels": "bug"})
+    while len(url) > 7500 and errors:
+        errors.pop(0)
+        body = body.split("**Recent warnings and errors**")[0] + "**Recent warnings and errors**\n\n```\n" + \
+            "\n".join(errors) + "\n```\n\n" + f"Full report: please attach `{filename}`.\n"
+        url = ISSUES + "?" + urllib.parse.urlencode({"title": redact(title), "body": redact(body), "labels": "bug"})
+    return url
+
+
+def reveal(path):
+    try:
+        if WIN:
+            if os.path.isfile(path):
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+            else:
+                os.startfile(path)
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open",
+                              path if os.path.isdir(path) else os.path.dirname(path)])
+    except OSError as e:
+        LOG.warning("cannot open %s: %r", path, e)
 
 
 def open_window(url):
@@ -958,8 +1299,8 @@ def open_window(url):
         webview.start(gui="edgechromium" if WIN else None, private_mode=False,
                       storage_path=os.path.join(os.path.dirname(config_path()), "webview"))
         return True
-    except Exception as e:  # noqa: BLE001 - any engine failure means: use the browser instead
-        print(f"native window unavailable ({e}); using the browser")
+    except Exception:  # noqa: BLE001 - any engine failure means: use the browser instead
+        LOG.warning("native window unavailable; using the browser", exc_info=True)
         STATE["window"] = False
         return False
 
@@ -972,14 +1313,15 @@ def show(url, browser):
 
 
 def main():
-    log_to_file()
     ap = argparse.ArgumentParser(description="WiiTTP PC file manager")
     ap.add_argument("--wii", help="Wii address (default: last used, else found on the network)")
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--browser", action="store_true", help="use the default browser, not a window")
     ap.add_argument("--no-window", "--no-browser", action="store_true", help="only run the server")
     ap.add_argument("--wait-port", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--debug", action="store_true", help="log every request")
     a = ap.parse_args()
+    setup_logging(a.debug)
     STATE["port"] = a.port
     url = f"http://127.0.0.1:{a.port}/"
     cleanup_old_binary()
@@ -987,11 +1329,11 @@ def main():
     srv = None
     for attempt in range(30):
         try:
-            srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+            srv = Server(("127.0.0.1", a.port), Handler)
             break
         except OSError:
             if not (a.wait_port or a.no_window):
-                print(f"WiiTTP PC is already running: {url}")
+                LOG.info("already running on %s; opening it", url)
                 show(url, a.browser)
                 return
             time.sleep(0.5)
@@ -1005,20 +1347,29 @@ def main():
 
     def background():
         if not a.wii and not (srv.wii.host and probe(srv.wii.host, 3)):
-            print("Looking for the Wii on the network...")
+            LOG.info("looking for the Wii on the network (saved: %s)", srv.wii.host)
             host = discover()
             if host:
                 srv.wii.host = host
                 cfg["wii"] = host
                 save_config(cfg)
         srv.wii.refresh()
-        print(f"Wii: {srv.wii.host or 'not found'}")
+        LOG.info("Wii: %s, %s", srv.wii.host or "not found",
+                 "WiiTTP " + srv.wii.info["version"] if srv.wii.info else srv.wii.error)
         srv.updater.check()
         if srv.updater.latest:
-            print(f"Update available: {srv.updater.latest['version']}")
+            LOG.info("update available: %s", srv.updater.latest["version"])
+
+    def watch():
+        """Keeps looking for the Wii while it is unreachable, so the page recovers by itself."""
+        while True:
+            time.sleep(10)
+            if srv.wii.info is None:
+                srv.wii.wait_back(limit=8)
 
     threading.Thread(target=background, daemon=True).start()
-    print(f"WiiTTP PC {VERSION} on {url}")
+    threading.Thread(target=watch, daemon=True, name="wii-watch").start()
+    LOG.info("serving on %s", url)
     if a.no_window:
         try:
             srv.serve_forever()

@@ -78,7 +78,7 @@ int sock_accept(int ls, char *peer, size_t cap)
 	memset(&a, 0, sizeof a);
 	int c = net_accept(ls, (struct sockaddr *)&a, &al);
 	if (c < 0)
-		return -1;
+		return (c == -EAGAIN || c == -EWOULDBLOCK) ? -1 : -2;
 	if (set_nonblock(c) < 0) {
 		net_close(c);
 		return -1;
