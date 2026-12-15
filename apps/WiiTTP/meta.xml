@@ -2,7 +2,7 @@
 <app version="1">
 	<name>WiiTTP</name>
 	<coder>varadig</coder>
-	<version>1.4.2</version>
+	<version>1.4.3</version>
 	<release_date>20261215000000</release_date>
 	<short_description>SD/USB file server over Wi-Fi</short_description>
 	<long_description>WiiTTP turns your Wii into a small, stable file server for the SD card and USB storage.
