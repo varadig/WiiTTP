@@ -1,0 +1,8 @@
+build/
+dist/
+*.dol
+*.elf
+*.map
+__pycache__/
+pc/_version.py
+docs/

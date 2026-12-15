@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<app version="1">
+	<name>WiiTTP</name>
+	<coder>varadig</coder>
+	<version>1.2.0</version>
+	<release_date>20261215000000</release_date>
+	<short_description>SD/USB file server over Wi-Fi</short_description>
+	<long_description>WiiTTP turns your Wii into a small, stable file server for the SD card and USB storage.
+
+Open the address shown on screen in any web browser on your network to browse, upload, download and delete files. No PC software is required.
+
+For large game backups, the companion script tools/wiittp.py uses a raw TCP mode on port 8081 with resumable downloads.
+
+Only one transfer runs at a time, with small fixed-size buffers, so the Wii's network stack is never overloaded.
+
+There is no password: use it only on a trusted home network.
+
+Controls: HOME (Wii Remote), START (GameCube) or the console's Reset button returns to the loader.</long_description>
+</app>

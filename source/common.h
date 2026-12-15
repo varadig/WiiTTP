@@ -1,0 +1,28 @@
+#ifndef WIITTP_COMMON_H
+#define WIITTP_COMMON_H
+
+#include <gccore.h>
+
+#define APP_NAME "WiiTTP"
+#ifndef APP_VERSION
+#define APP_VERSION "dev"
+#endif
+
+#define HTTP_PORT     80
+#define RAW_PORT      8081
+#define LISTEN_BACKLOG 3
+
+/* Never hand IOS more than this per net_send/net_recv call. */
+#define NET_CHUNK     8192
+/* Disk side batches several network chunks into one FAT write. */
+#define DISK_BUF      (64 * 1024)
+/* A transfer is aborted after this long without a single byte of progress. */
+#define IO_TIMEOUT_MS 20000
+
+#define MAX_PATH_LEN  512
+#define HTTP_HDR_MAX  4096
+
+extern volatile int g_quit;
+extern volatile int g_poweroff;
+
+#endif

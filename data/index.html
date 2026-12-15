@@ -1,0 +1,664 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WiiTTP</title>
+<style>
+:root{--bg:#e9edf2;--pane:#fff;--fg:#14202c;--mut:#677585;--line:#c9d2dc;--bar:#2b5797;--barfg:#fff;--off:#8796a8;--cur:#2b5797;--curfg:#fff;--sel:#c8102e;--hot:#fff4c2;--bad:#c0392b;--btn:#f6f8fa}
+@media (prefers-color-scheme:dark){:root{--bg:#11151a;--pane:#1a2027;--fg:#dde4ea;--mut:#8593a1;--line:#2e3740;--bar:#2f6fc4;--barfg:#fff;--off:#3a4654;--cur:#2f6fc4;--curfg:#fff;--sel:#ff6b6b;--hot:#3b3420;--bad:#ef6b5e;--btn:#232a32}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:13px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg);overflow:hidden}
+#app{display:flex;flex-direction:column;height:100%}
+button{font:inherit;color:inherit;background:var(--btn);border:1px solid var(--line);border-radius:3px;padding:3px 9px;cursor:pointer}
+button:hover{border-color:var(--bar)}
+#tb{display:flex;gap:4px;align-items:center;padding:4px 6px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
+#tb b{margin-right:8px;font-size:14px}
+#tb b span{font-weight:400;color:var(--mut);font-size:11px;margin-left:4px}
+#msg{flex:1;text-align:right;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#msg.err{color:var(--bad)}
+#panes{flex:1;display:flex;gap:4px;padding:4px;min-height:0}
+.pane{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--pane);border:1px solid var(--line)}
+.pane.drop{outline:2px dashed var(--bar);outline-offset:-3px}
+.drv{display:flex;gap:3px;align-items:center;padding:3px;border-bottom:1px solid var(--line)}
+.drv button{padding:1px 8px}
+.drv i{width:1px;align-self:stretch;background:var(--line);margin:0 3px}
+.drv button.on{background:var(--bar);color:var(--barfg);border-color:var(--bar)}
+.drv small{color:var(--mut);margin-left:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.path{border:0;outline:0;width:100%;font:600 13px system-ui,sans-serif;padding:3px 6px;background:var(--off);color:var(--barfg)}
+.pane.act .path{background:var(--bar)}
+.hdr,.row{display:grid;grid-template-columns:minmax(0,1fr) 52px 88px 112px;padding:0 6px;column-gap:8px}
+.hdr{border-bottom:1px solid var(--line);color:var(--mut);font-size:12px;user-select:none}
+.hdr span{cursor:pointer;padding:2px 0;white-space:nowrap}
+.hdr span.s::after{content:" \25B2"}.hdr span.s.d::after{content:" \25BC"}
+.r{text-align:right}
+.list{flex:1;overflow:auto;outline:0;user-select:none}
+.row{height:20px;align-items:center;white-space:nowrap;cursor:default}
+.row>span{overflow:hidden;text-overflow:ellipsis}
+.row .sz,.row .dt{font-variant-numeric:tabular-nums;color:var(--mut)}
+.row .n::before{content:"";display:inline-block;width:12px;height:10px;margin-right:5px;border:1px solid var(--mut);border-radius:1px;vertical-align:-1px}
+.row.d .n{font-weight:600}
+.row.d .n::before{background:#e8b34a;border-color:#b5862b;border-radius:1px 3px 1px 1px}
+.row.s{color:var(--sel)}.row.s .sz,.row.s .dt{color:var(--sel)}
+.row.s .n::before{background:var(--sel);border-color:var(--sel)}
+.row.c{outline:1px dotted var(--mut);outline-offset:-1px}
+.pane.act .row.c{background:var(--cur);color:var(--curfg);outline:0}
+.pane.act .row.c .sz,.pane.act .row.c .dt{color:var(--curfg)}
+.row.s.c{font-weight:700}
+.st{border-top:1px solid var(--line);padding:2px 6px;color:var(--mut);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#fk{display:grid;grid-template-columns:repeat(8,1fr);gap:3px;padding:0 4px 4px}
+#fk button{padding:3px 2px;white-space:nowrap;overflow:hidden}
+#fk b{color:var(--mut);font-weight:600;margin-right:4px}
+.ov{position:fixed;inset:0;background:#0006;display:flex;align-items:center;justify-content:center;z-index:9}
+.ov[hidden]{display:none}
+.dlg{background:var(--pane);border:1px solid var(--line);border-top:4px solid var(--bar);min-width:min(420px,94vw);max-width:94vw;max-height:90vh;display:flex;flex-direction:column;padding:12px 14px;gap:8px;box-shadow:0 8px 30px #0005}
+.dlg h2{margin:0;font-size:14px}
+.dlg p{margin:0;word-break:break-all}
+.dlg input,.dlg select{font:inherit;padding:4px 6px;width:100%;background:var(--bg);color:var(--fg);border:1px solid var(--line)}
+.dlg label{color:var(--mut);font-size:12px}
+.dlg .btns{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:4px}
+.dlg .pri{background:var(--bar);color:var(--barfg);border-color:var(--bar)}
+.dlg pre{margin:0;overflow:auto;font:12px/1.35 ui-monospace,Consolas,monospace;background:var(--bg);padding:8px;max-height:70vh;min-width:min(760px,90vw);white-space:pre}
+.dlg pre.wrap{white-space:pre-wrap;word-break:break-all}
+.dlg img{max-width:88vw;max-height:72vh;align-self:center}
+.dlg progress{width:100%;height:14px}
+.dlg .mut{color:var(--mut);font-size:12px;font-variant-numeric:tabular-nums;word-break:break-all}
+@media (max-width:760px){#panes{flex-direction:column}#fk{grid-template-columns:repeat(4,1fr)}}
+@media (max-width:520px){.hdr,.row{grid-template-columns:minmax(0,1fr) 44px 72px}.dt{display:none}}
+</style>
+</head>
+<body>
+<div id="app">
+<header id="tb"><b>WiiTTP<span id="ver"></span></b>
+<button data-c="refresh" title="Ctrl+R">Refresh</button><button data-c="mkdir">New folder</button><button data-c="copy">Copy</button><button data-c="move">Move</button><button data-c="rename">Rename</button><button data-c="del">Delete</button><button data-c="selp" title="+">Select…</button><button data-c="unselp" title="-">Unselect…</button><button data-c="upfiles">Upload files</button><button data-c="updir">Upload folder</button><button data-c="info">Drive info</button><button data-c="wii" hidden>Wii address</button><button data-c="update" hidden></button>
+<span id="msg"></span></header>
+<main id="panes"></main>
+<footer id="fk"></footer>
+</div>
+<div id="modal" class="ov" hidden><div class="dlg" role="dialog" aria-modal="true"></div></div>
+<input type="file" id="fp" multiple hidden><input type="file" id="fdir" webkitdirectory multiple hidden>
+<script>
+"use strict";
+const $ = s => document.querySelector(s), enc = encodeURIComponent;
+const LS = "wiittp.tc";
+let drives = [], agent = null, active = 0, modal = false, ops = 0, qs = "", qsT = 0;
+
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function fmt(n) { const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return (i ? n.toFixed(1) : n) + " " + u[i]; }
+function num(n) { return n.toLocaleString(); }
+function msg(t, bad) { const m = $("#msg"); m.textContent = t || ""; m.className = bad ? "err" : ""; }
+function pad(n) { return String(n).padStart(2, "0"); }
+function date(t) { if (!t) return ""; const d = new Date(t * 1000); return d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate()) + " " + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes()); }
+function ext(e) { if (e.dir) return ""; const i = e.name.lastIndexOf("."); return i > 0 ? e.name.slice(i + 1) : ""; }
+function isRoot(p) { return drives.some(d => d.root === p) || /^[^/]+:\/$/.test(p) || /^\/\/[^/]+\/[^/]+\/$/.test(p); }
+function driveOf(p) { return drives.find(d => p.startsWith(d.root)); }
+function normPath(p) { return p.replace(/\\/g, "/").replace(/^([a-z]):/, m => m.toUpperCase()); }
+function parent(p) { if (isRoot(p)) return p; const s = p.replace(/\/$/, ""); return s.slice(0, s.lastIndexOf("/") + 1); }
+
+/* The Wii serves one connection at a time: every request goes through this chain. */
+let chain = Promise.resolve();
+function q(fn) { const p = chain.then(fn); chain = p.catch(() => {}); return p; }
+async function jsonOf(r) { let j = {}; try { j = await r.json(); } catch (e) {} if (!r.ok || j.ok === false) throw new Error(j.error || "HTTP " + r.status); return j; }
+const HDR = { "X-WiiTTP": "1" };
+function api(method, url) { return q(async () => jsonOf(await fetch(url, { method, headers: method === "GET" ? {} : HDR }))); }
+
+/* ------------------------------------------------------------- panels */
+const P = [0, 1].map(i => ({ i, path: "", list: [], rows: [], cur: 0, sel: new Set(), sort: "name", desc: false }));
+const A = () => P[active], O = () => P[1 - active];
+
+function buildPane(p) {
+  const s = el("section", "pane"); p.el = s;
+  p.drv = el("div", "drv"); p.free = el("small");
+  p.inp = el("input", "path"); p.inp.spellcheck = false;
+  p.inp.onkeydown = e => {
+    if (e.key === "Enter") { e.preventDefault(); load(p, normPath(p.inp.value.trim())); p.list_.focus(); }
+    else if (e.key === "Escape") { p.inp.value = p.path; p.list_.focus(); }
+    e.stopPropagation();
+  };
+  const h = el("div", "hdr");
+  [["name", "Name"], ["ext", "Ext"], ["size", "Size", "r"], ["date", "Date", "dt"]].forEach(([k, t, c]) => {
+    const sp = el("span", c, t); sp.dataset.k = k;
+    sp.onclick = () => { if (p.sort === k) p.desc = !p.desc; else { p.sort = k; p.desc = false; } const n = curRow(p); sortRows(p); setCurName(p, n && n.name); render(p); save(); };
+    h.append(sp);
+  });
+  p.hdr = h;
+  p.list_ = el("div", "list"); p.list_.tabIndex = 0;
+  p.st = el("div", "st");
+  s.append(p.drv, p.inp, h, p.list_, p.st);
+  s.addEventListener("mousedown", () => activate(p.i));
+  const L = p.list_;
+  L.addEventListener("mousedown", e => {
+    const r = e.target.closest(".row"); if (!r) return;
+    const k = +r.dataset.k;
+    if (e.shiftKey) { const a = Math.min(k, p.cur), b = Math.max(k, p.cur); for (let j = a; j <= b; j++) if (!p.rows[j].up) p.sel.add(p.rows[j].name); render(p); }
+    else if (e.ctrlKey || e.metaKey || e.button === 2 || e.clientX - r.getBoundingClientRect().left < 24) toggle(p, k);
+    setCur(p, k);
+  });
+  L.addEventListener("contextmenu", e => e.preventDefault());
+  L.addEventListener("dblclick", e => { const r = e.target.closest(".row"); if (r) open(p, +r.dataset.k); });
+  ["dragenter", "dragover"].forEach(t => s.addEventListener(t, e => { e.preventDefault(); s.classList.add("drop"); }));
+  s.addEventListener("dragleave", e => { if (!s.contains(e.relatedTarget)) s.classList.remove("drop"); });
+  s.addEventListener("drop", e => { e.preventDefault(); s.classList.remove("drop"); activate(p.i); dropped(p, e.dataTransfer); });
+  return s;
+}
+
+function activate(i) { active = i; P.forEach(p => p.el.classList.toggle("act", p.i === i)); if (document.activeElement !== A().inp) A().list_.focus({ preventScroll: true }); save(); }
+
+function renderDrives(p) {
+  p.drv.textContent = "";
+  let prev = null;
+  for (const d of drives) {
+    if (prev && !!prev.local !== !!d.local) p.drv.append(el("i"));
+    prev = d;
+    const b = el("button", p.path.startsWith(d.root) ? "on" : null, d.name);
+    b.title = (d.local ? "This PC, " : "Wii, ") + d.fs + (d.total ? ": " + fmt(d.free) + " free of " + fmt(d.total) : "");
+    b.onclick = () => load(p, d.root);
+    p.drv.append(b);
+  }
+  const d = driveOf(p.path);
+  p.free.textContent = d ? (d.total ? fmt(d.free) + " free of " + fmt(d.total) : d.fs) : drives.length ? "" : "No drive mounted";
+  p.drv.append(p.free);
+}
+
+function sortRows(p) {
+  const k = p.sort, m = p.desc ? -1 : 1, nc = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  const f = { name: nc, ext: (a, b) => ext(a).localeCompare(ext(b)) || nc(a, b), size: (a, b) => (a.size - b.size) || nc(a, b), date: (a, b) => ((a.mtime || 0) - (b.mtime || 0)) || nc(a, b) }[k];
+  const l = p.list.slice().sort((a, b) => (b.dir - a.dir) || m * f(a, b));
+  p.rows = isRoot(p.path) ? l : [{ name: "..", dir: true, up: true, size: 0 }].concat(l);
+}
+
+function render(p) {
+  const fr = document.createDocumentFragment();
+  p.rows.forEach((e, k) => {
+    const r = el("div", "row" + (e.dir ? " d" : "") + (p.sel.has(e.name) && !e.up ? " s" : "") + (k === p.cur ? " c" : ""));
+    r.dataset.k = k;
+    const x = ext(e), nm = e.dir || !x ? e.name : e.name.slice(0, -x.length - 1);
+    const n = el("span", "n", nm); n.title = e.name;
+    r.append(n, el("span", null, x), el("span", "sz r", e.up ? "" : e.dir ? "<DIR>" : num(e.size)), el("span", "dt", date(e.mtime)));
+    fr.append(r);
+  });
+  p.list_.textContent = ""; p.list_.append(fr);
+  for (const sp of p.hdr.children) { sp.classList.toggle("s", sp.dataset.k === p.sort); sp.classList.toggle("d", sp.dataset.k === p.sort && p.desc); }
+  status(p); scrollCur(p);
+}
+
+function status(p) {
+  let nf = 0, nd = 0, tb = 0, sf = 0, sb = 0;
+  for (const e of p.list) { e.dir ? nd++ : (nf++, tb += e.size); if (p.sel.has(e.name)) { sf++; sb += e.size; } }
+  p.st.textContent = sf + " of " + (nf + nd) + " selected, " + fmt(sb) + " of " + fmt(tb) + "  (" + nf + " files, " + nd + " folders)";
+}
+
+function curRow(p) { return p.rows[p.cur]; }
+function setCurName(p, n) { const k = p.rows.findIndex(e => e.name === n); p.cur = k < 0 ? Math.min(p.cur, p.rows.length - 1) : k; if (p.cur < 0) p.cur = 0; }
+function scrollCur(p) { const r = p.list_.children[p.cur]; if (r) r.scrollIntoView({ block: "nearest" }); }
+function setCur(p, k) {
+  k = Math.max(0, Math.min(p.rows.length - 1, k));
+  const c = p.list_.children;
+  if (c[p.cur]) c[p.cur].classList.remove("c");
+  p.cur = k;
+  if (c[k]) c[k].classList.add("c");
+  scrollCur(p);
+}
+function toggle(p, k) {
+  const e = p.rows[k]; if (!e || e.up) return;
+  p.sel.has(e.name) ? p.sel.delete(e.name) : p.sel.add(e.name);
+  const r = p.list_.children[k]; if (r) r.classList.toggle("s", p.sel.has(e.name));
+  status(p);
+}
+function pageRows(p) { return Math.max(1, Math.floor(p.list_.clientHeight / 20) - 1); }
+
+async function load(p, path, keep) {
+  if (!path) return;
+  if (!/\/$/.test(path)) path += "/";
+  const same = path === p.path;
+  try {
+    const j = await api("GET", "/list?path=" + enc(path));
+    const prev = p.path;
+    p.path = j.path; p.list = j.entries;
+    if (!same) p.sel.clear(); else { const names = new Set(p.list.map(e => e.name)); for (const n of [...p.sel]) if (!names.has(n)) p.sel.delete(n); }
+    sortRows(p);
+    p.cur = 0;
+    if (keep) setCurName(p, keep);
+    else if (!same && prev.startsWith(p.path)) setCurName(p, prev.slice(p.path.length).split("/")[0]);
+    render(p); save(); msg("");
+  } catch (e) { msg(path + ": " + e.message, 1); }
+  p.inp.value = p.path; renderDrives(p);
+}
+
+async function reloadAll() { for (const p of P) { const c = curRow(p); await load(p, p.path, c && c.name); } }
+async function loadDrives(refresh) {
+  const j = await api("GET", "/info" + (refresh ? "?refresh=1" : ""));
+  agent = j.agent || null;
+  $("#ver").textContent = (j.version ? "v" + j.version : "Wii offline") + (agent ? " \u00B7 PC " + agent.version : "");
+  const w = $('#tb [data-c="wii"]'), u = $('#tb [data-c="update"]');
+  w.hidden = !agent; u.hidden = !(agent && agent.update);
+  if (agent && agent.update) u.textContent = "Update PC app to v" + agent.update;
+  if (agent && !j.version) msg(agent.wii_error || "Wii not found: use \u201CWii address\u201D", 1);
+  drives = j.drives.filter(d => d.mounted);
+  P.forEach(renderDrives);
+  return j;
+}
+
+function save() { try { localStorage.setItem(LS, JSON.stringify({ active, p: P.map(p => ({ path: p.path, sort: p.sort, desc: p.desc })) })); } catch (e) {} }
+
+function open(p, k) {
+  const e = p.rows[k]; if (!e) return;
+  if (e.up) load(p, parent(p.path));
+  else if (e.dir) load(p, p.path + e.name + "/");
+  else if (driveOf(p.path) && driveOf(p.path).local) api("POST", "/agent/open?path=" + enc(p.path + e.name)).catch(x => msg(x.message, 1));
+  else download([e]);
+}
+
+function targets(p) {
+  const s = p.rows.filter(e => !e.up && p.sel.has(e.name));
+  if (s.length) return s;
+  const c = curRow(p);
+  return c && !c.up ? [c] : [];
+}
+function label(items) { return items.length === 1 ? "“" + items[0].name + "”" : items.length + " items"; }
+
+/* -------------------------------------------------------------- dialogs */
+function dialog(o) {
+  return new Promise(res => {
+    const m = $("#modal"), d = m.firstElementChild;
+    d.textContent = "";
+    d.append(el("h2", null, o.title));
+    if (o.text) d.append(el("p", null, o.text));
+    if (o.node) d.append(o.node);
+    let inp, sel;
+    if (o.input != null) { inp = el("input"); inp.value = o.input; inp.spellcheck = false; d.append(inp); }
+    if (o.select) {
+      d.append(el("label", null, o.select[0]));
+      sel = el("select");
+      for (const [v, t] of o.select[1]) { const op = el("option", null, t); op.value = v; sel.append(op); }
+      d.append(sel);
+    }
+    const btns = o.buttons || [[o.ok || "OK", "ok"], ["Cancel", null]];
+    const bar = el("div", "btns");
+    const done = v => { m.hidden = true; modal = false; m.onkeydown = null; A().list_.focus(); res(v == null ? null : { v, value: inp ? inp.value : null, select: sel ? sel.value : null }); };
+    btns.forEach(([t, v], i) => { const b = el("button", i ? null : "pri", t); b.onclick = () => done(v); bar.append(b); });
+    d.append(bar);
+    m.onkeydown = e => {
+      e.stopPropagation();
+      if (e.key === "Escape") { e.preventDefault(); done(null); }
+      else if (e.key === "Enter" && e.target.tagName !== "BUTTON") { e.preventDefault(); done(btns[0][1]); }
+      else if (e.key === "Tab") {
+        const f = [...d.querySelectorAll("input,select,button")], i = f.indexOf(document.activeElement);
+        e.preventDefault(); f[(i + (e.shiftKey ? -1 : 1) + f.length) % f.length].focus();
+      }
+    };
+    m.hidden = false; modal = true;
+    if (inp) { inp.focus(); o.selEnd != null ? inp.setSelectionRange(0, o.selEnd) : inp.select(); } else bar.firstChild.focus();
+  });
+}
+
+function progress(title) {
+  const m = $("#modal"), d = m.firstElementChild;
+  d.textContent = "";
+  const file = el("p", "mut"), bar = el("progress"), all = el("progress"), info = el("div", "mut"), b = el("button", null, "Cancel");
+  const st = { cancelled: false, oncancel: null };
+  const cancel = () => { st.cancelled = true; b.disabled = true; b.textContent = "Cancelling…"; if (st.oncancel) st.oncancel(); };
+  b.onclick = cancel;
+  const btns = el("div", "btns"); btns.append(b);
+  d.append(el("h2", null, title), file, bar, all, info, btns);
+  all.hidden = true;
+  m.onkeydown = e => { e.stopPropagation(); e.preventDefault(); if (e.key === "Escape") cancel(); };
+  m.hidden = false; modal = true; ops++; b.focus();
+  const t0 = Date.now();
+  st.set = (name, done, total, aDone, aTotal) => {
+    file.textContent = name;
+    bar.max = total || 1; bar.value = done;
+    if (aTotal != null) { all.hidden = false; all.max = aTotal || 1; all.value = aDone; } else { aDone = done; aTotal = total; }
+    const s = (Date.now() - t0) / 1000, rate = aDone / Math.max(s, 0.001);
+    info.textContent = fmt(aDone) + " / " + fmt(aTotal) + (s > 1 ? " · " + fmt(rate) + "/s · " + Math.max(0, Math.round((aTotal - aDone) / Math.max(rate, 1))) + " s left" : "");
+  };
+  st.close = () => { m.hidden = true; modal = false; ops--; m.onkeydown = null; A().list_.focus(); };
+  return st;
+}
+
+/* ----------------------------------------------------------- operations */
+async function mkdir() {
+  const p = A(); if (!p.path) return;
+  const r = await dialog({ title: "New folder", text: "Create in " + p.path, input: "", ok: "Create" });
+  const n = r && r.value.trim(); if (!n) return;
+  try { await api("POST", "/mkdir?path=" + enc(p.path + n)); await load(p, p.path, n); if (O().path === p.path) await load(O(), O().path); }
+  catch (e) { msg(e.message, 1); }
+}
+
+async function rename() {
+  const p = A(), e = curRow(p); if (!e || e.up) return;
+  const x = ext(e);
+  const r = await dialog({ title: "Rename", text: p.path + e.name, input: e.name, selEnd: x ? e.name.length - x.length - 1 : null, ok: "Rename" });
+  const n = r && r.value.trim(); if (!n || n === e.name) return;
+  try { await api("POST", "/rename?path=" + enc(p.path + e.name) + "&to=" + enc(p.path + n)); p.sel.delete(e.name); await load(p, p.path, n); if (O().path === p.path) await load(O(), O().path); }
+  catch (err) { msg(err.message, 1); }
+}
+
+async function del() {
+  const p = A(), items = targets(p); if (!items.length) return;
+  const nd = items.filter(e => e.dir).length;
+  const r = await dialog({ title: "Delete", text: "Delete " + label(items) + " from " + p.path + "?" + (nd ? "\nFolders are deleted with everything inside." : ""), ok: "Delete" });
+  if (!r) return;
+  const pr = progress("Deleting");
+  let k = 0, err = null;
+  for (const e of items) {
+    if (pr.cancelled) break;
+    pr.set(e.name, k++, items.length);
+    try { await api("DELETE", "/delete?path=" + enc(p.path + e.name) + (e.dir ? "&recursive=1" : "")); p.sel.delete(e.name); }
+    catch (x) { err = e.name + ": " + x.message; break; }
+  }
+  pr.close();
+  await reloadAll();
+  msg(err || "Deleted " + k + " item(s)", !!err);
+}
+
+function streamOp(url, onLine, ac) {
+  return q(async () => {
+    const r = await fetch(url, { method: "POST", headers: HDR, signal: ac.signal });
+    if (!r.ok) await jsonOf(r);
+    const rd = r.body.getReader(), dec = new TextDecoder();
+    let buf = "", last = null;
+    for (;;) {
+      const { value, done } = await rd.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        if (!line) continue;
+        const j = JSON.parse(line);
+        if ("ok" in j) last = j; else onLine(j);
+      }
+    }
+    if (!last) throw new Error("connection lost");
+    if (!last.ok) throw new Error(last.error);
+    return last;
+  });
+}
+
+async function copyMove(move) {
+  const p = A(), o = O(), items = targets(p); if (!items.length) return;
+  const verb = move ? "Move" : "Copy";
+  const r = await dialog({ title: verb, text: verb + " " + label(items) + " to:", input: o.path, select: ["If a target exists", [["ask", "Ask"], ["overwrite", "Overwrite all"], ["skip", "Skip all"]]], ok: verb });
+  if (!r) return;
+  let dest = r.value.trim(), mode = r.select;
+  if (!dest) return;
+  let pairs;
+  if (items.length === 1 && !dest.endsWith("/")) pairs = [{ e: items[0], src: p.path + items[0].name, dst: dest }];
+  else { if (!dest.endsWith("/")) dest += "/"; pairs = items.map(e => ({ e, src: p.path + e.name, dst: dest + e.name })); }
+  pairs = pairs.filter(x => x.src.toLowerCase() !== x.dst.toLowerCase());
+  if (!pairs.length) return msg("Source and target are the same", 1);
+
+  const dirs = {};
+  for (const x of pairs) {
+    const d = parent(x.dst), n = x.dst.slice(d.length);
+    if (!(d in dirs)) { try { dirs[d] = new Set((await api("GET", "/list?path=" + enc(d))).entries.map(e => e.name.toLowerCase())); } catch (e) { dirs[d] = new Set(); } }
+    x.exists = dirs[d].has(n.toLowerCase());
+  }
+  for (const x of pairs) {
+    if (!x.exists) { x.mode = "fail"; continue; }
+    if (mode !== "ask") { x.mode = mode; continue; }
+    const a = await dialog({ title: "Target exists", text: x.dst + " already exists." + (x.e.dir ? " Overwrite merges the folders." : ""), buttons: [["Overwrite", "overwrite"], ["Skip", "skip"], ["Overwrite all", "oall"], ["Skip all", "sall"], ["Cancel", null]] });
+    if (!a) return;
+    x.mode = a.v === "oall" ? (mode = "overwrite") : a.v === "sall" ? (mode = "skip") : a.v;
+  }
+  const todo = pairs.filter(x => x.mode !== "skip" || x.e.dir);
+
+  const pr = progress(move ? "Moving" : "Copying"), ac = new AbortController();
+  pr.oncancel = () => ac.abort();
+  let n = 0, files = 0, skipped = pairs.length - todo.length, err = null;
+  for (const x of todo) {
+    if (pr.cancelled) break;
+    pr.set(x.src, 0, 0, n, todo.length);
+    try {
+      const res = await streamOp("/" + verb.toLowerCase() + "?path=" + enc(x.src) + "&to=" + enc(x.dst) + "&exists=" + x.mode,
+        j => pr.set(j.file + "  →  " + x.dst, j.done, j.total, n, todo.length), ac);
+      files += res.files; skipped += res.skipped; n++;
+      p.sel.delete(x.e.name);
+    } catch (e) { err = pr.cancelled ? "Cancelled" : x.src + ": " + e.message; break; }
+  }
+  pr.close();
+  await reloadAll();
+  msg(err || verb + " done: " + files + " file(s)" + (skipped ? ", " + skipped + " skipped" : ""), !!err);
+}
+
+function download(items) {
+  if ((driveOf(A().path) || {}).local) return msg("These files are already on this PC; copy them with F5", 1);
+  const f = items.filter(e => !e.dir);
+  if (!f.length) return msg("Folders cannot be downloaded; select files", 1);
+  const p = A();
+  f.forEach((e, i) => setTimeout(() => { const a = el("a"); a.href = "/download?path=" + enc(p.path + e.name); a.download = e.name; document.body.append(a); a.click(); a.remove(); }, i * 800));
+  msg("Downloading " + label(f) + (f.length > 1 ? " (the Wii sends one file at a time)" : ""));
+}
+
+async function view() {
+  const p = A(), e = curRow(p); if (!e || e.dir) return;
+  const x = ext(e).toLowerCase(), img = /^(png|jpe?g|gif|bmp|webp)$/.test(x) && e.size < 4 << 20, lim = img ? e.size : 65536;
+  msg("Loading " + e.name + "…");
+  let bytes;
+  try {
+    bytes = await q(async () => {
+      const ac = new AbortController(), r = await fetch("/download?path=" + enc(p.path + e.name), { signal: ac.signal });
+      if (!r.ok) await jsonOf(r);
+      const rd = r.body.getReader(), parts = []; let n = 0;
+      while (n < lim) { const { value, done } = await rd.read(); if (done) break; parts.push(value); n += value.length; }
+      if (n < e.size) ac.abort();
+      const out = new Uint8Array(Math.min(n, lim)); let o = 0;
+      for (const v of parts) { const c = v.subarray(0, out.length - o); out.set(c, o); o += c.length; if (o >= out.length) break; }
+      return out;
+    });
+  } catch (err) { return msg(err.message, 1); }
+  msg("");
+  let node;
+  if (img) { node = el("img"); const u = URL.createObjectURL(new Blob([bytes])); node.src = u; setTimeout(() => URL.revokeObjectURL(u), 60000); }
+  else {
+    const bin = bytes.subarray(0, 4096).some(b => b === 0);
+    node = el("pre", bin ? null : "wrap");
+    if (bin) {
+      const L = [];
+      for (let o = 0; o < bytes.length; o += 16) {
+        const s = bytes.subarray(o, o + 16);
+        L.push(o.toString(16).padStart(8, "0") + "  " + [...s].map(b => b.toString(16).padStart(2, "0")).join(" ").padEnd(48) + "  " + [...s].map(b => b >= 32 && b < 127 ? String.fromCharCode(b) : ".").join(""));
+      }
+      node.textContent = L.join("\n");
+    } else node.textContent = new TextDecoder().decode(bytes);
+  }
+  await dialog({ title: e.name + "  (" + num(e.size) + " bytes" + (e.size > bytes.length ? ", first " + fmt(bytes.length) + " shown" : "") + ")", node, buttons: [["Close", null]] });
+}
+
+async function selPattern(on) {
+  const r = await dialog({ title: on ? "Select files" : "Unselect files", text: "Wildcards, separate with ;", input: "*.*", ok: on ? "Select" : "Unselect" });
+  if (!r || !r.value.trim()) return;
+  const pats = r.value.split(";").map(s => s.trim()).filter(Boolean);
+  const res = pats.map(s => s === "*.*" ? /^/ : new RegExp("^" + s.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "i"));
+  const p = A();
+  for (const e of p.list) if (!e.dir && res.some(x => x.test(e.name))) on ? p.sel.add(e.name) : p.sel.delete(e.name);
+  render(p);
+}
+function invert(p) { for (const e of p.list) if (!e.dir) p.sel.has(e.name) ? p.sel.delete(e.name) : p.sel.add(e.name); render(p); }
+function selectAll(p) { const all = p.list.every(e => p.sel.has(e.name)); p.sel.clear(); if (!all) p.list.forEach(e => p.sel.add(e.name)); render(p); }
+
+async function driveMenu(i) {
+  if (!drives.length) return;
+  const r = await dialog({ title: (i ? "Right" : "Left") + " panel drive", buttons: drives.map(d => [d.root + "  " + fmt(d.free) + " free", d.root]).concat([["Cancel", null]]) });
+  if (r) { activate(i); load(P[i], r.v); }
+}
+
+async function info() {
+  try {
+    msg("Rescanning free space (slow on big FAT32 disks)…");
+    const j = await loadDrives(1); msg("");
+    const pre = el("pre", "wrap", j.drives.map(d => d.root.padEnd(7) + (d.mounted ? d.fs.padEnd(6) + fmt(d.free).padStart(10) + " free of " + fmt(d.total) : "not mounted")).join("\n"));
+    await dialog({ title: "Drives (WiiTTP v" + j.version + ")", node: pre, buttons: [["Close", null]] });
+  } catch (e) { msg(e.message, 1); }
+}
+
+async function wiiAddress() {
+  const r = await dialog({ title: "Wii address", text: "IP address of the Wii running WiiTTP. Leave empty to search the network.", input: agent && agent.wii || "", ok: "Connect" });
+  if (!r) return;
+  msg(r.value.trim() ? "Connecting…" : "Searching the network…");
+  try { const j = await api("POST", "/agent/wii?host=" + enc(r.value.trim())); msg("Connected to " + j.host); await refresh(); }
+  catch (e) { msg(e.message, 1); }
+}
+
+async function updateApp() {
+  if (!agent || !agent.update) return;
+  const r = await dialog({ title: "Update", text: "Download WiiTTP PC v" + agent.update + " and restart it? The page reloads by itself.", ok: "Update" });
+  if (!r) return;
+  msg("Downloading the update…");
+  try { await api("POST", "/agent/update"); } catch (e) { return msg(e.message, 1); }
+  msg("Restarting…");
+  for (let i = 0; i < 60; i++) {
+    await new Promise(res => setTimeout(res, 1000));
+    try { const j = await (await fetch("/info")).json(); if (j.agent && j.agent.version !== agent.version) return location.reload(); } catch (e) {}
+  }
+  msg("The PC app did not come back; start it again", 1);
+}
+
+async function refresh() { try { await loadDrives(0); } catch (e) { msg(e.message, 1); } await reloadAll(); }
+
+/* -------------------------------------------------------------- uploads */
+function entryFile(en) { return new Promise((res, rej) => en.file(res, rej)); }
+function readBatch(rd) { return new Promise((res, rej) => rd.readEntries(res, rej)); }
+async function walk(en, pre, out) {
+  if (en.isFile) out.files.push({ f: await entryFile(en), rel: pre + en.name });
+  else if (en.isDirectory) {
+    out.dirs.push(pre + en.name);
+    const rd = en.createReader(); let b;
+    do { b = await readBatch(rd); for (const c of b) await walk(c, pre + en.name + "/", out); } while (b.length);
+  }
+}
+async function dropped(p, dt) {
+  const ens = [...dt.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  const out = { files: [], dirs: [] };
+  if (ens.length) for (const en of ens) await walk(en, "", out);
+  else for (const f of dt.files) out.files.push({ f, rel: f.name });
+  upload(p, out);
+}
+function picked(files) {
+  const out = { files: [], dirs: [] }, ds = new Set();
+  for (const f of files) {
+    const rel = f.webkitRelativePath || f.name; out.files.push({ f, rel });
+    const parts = rel.split("/"); for (let i = 1; i < parts.length; i++) ds.add(parts.slice(0, i).join("/"));
+  }
+  out.dirs = [...ds];
+  upload(A(), out);
+}
+
+function xhrUpload(url, f, onp, st) {
+  return q(() => new Promise((res, rej) => {
+    if (st.cancelled) return rej(new Error("Cancelled"));
+    const x = new XMLHttpRequest(); st.xhr = x;
+    x.open("POST", url);
+    x.setRequestHeader("X-WiiTTP", "1");
+    x.setRequestHeader("Content-Type", "application/octet-stream");
+    x.upload.onprogress = e => onp(e.loaded);
+    x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch (e) {} x.status >= 200 && x.status < 300 ? res(j) : rej(new Error(j.error || "HTTP " + x.status)); };
+    x.onerror = () => rej(new Error("connection lost"));
+    x.onabort = () => rej(new Error("Cancelled"));
+    x.send(f);
+  }));
+}
+
+async function upload(p, out) {
+  if (!p.path) return msg("Pick a drive first", 1);
+  if (!out.files.length && !out.dirs.length) return;
+  const base = p.path, total = out.files.reduce((a, x) => a + x.f.size, 0);
+  const pr = progress("Uploading to " + base);
+  pr.oncancel = () => pr.xhr && pr.xhr.abort();
+  let done = 0, n = 0, err = null;
+  try {
+    for (const d of out.dirs.sort((a, b) => a.split("/").length - b.split("/").length)) {
+      if (pr.cancelled) throw new Error("Cancelled");
+      pr.set("Creating " + d, 0, 0, 0, total);
+      await api("POST", "/mkdir?path=" + enc(base + d));
+    }
+    for (const x of out.files) {
+      if (pr.cancelled) throw new Error("Cancelled");
+      pr.set(x.rel, 0, x.f.size, done, total);
+      await xhrUpload("/upload?path=" + enc(base + x.rel), x.f, l => pr.set(x.rel, l, x.f.size, done + l, total), pr);
+      done += x.f.size; n++;
+    }
+  } catch (e) { err = e.message; }
+  pr.close();
+  await reloadAll();
+  msg(err ? err + " (" + n + " of " + out.files.length + " files uploaded)" : "Uploaded " + n + " file(s), " + fmt(done), !!err);
+}
+
+/* ------------------------------------------------------------- keyboard */
+const CMD = {
+  refresh, mkdir, rename, del, view, info, wii: wiiAddress, update: updateApp,
+  copy: () => copyMove(0), move: () => copyMove(1),
+  selp: () => selPattern(1), unselp: () => selPattern(0),
+  upfiles: () => $("#fp").click(), updir: () => $("#fdir").click(),
+  download: () => download(targets(A()))
+};
+const FK = [["F2", "Rename", "rename"], ["F3", "View", "view"], ["F5", "Copy", "copy"], ["F6", "Move", "move"], ["F7", "MkDir", "mkdir"], ["F8", "Delete", "del"], ["F9", "Upload", "upfiles"], ["F10", "Download", "download"]];
+
+document.addEventListener("keydown", e => {
+  if (modal || e.target.tagName === "INPUT") return;
+  const p = A(), k = e.key, fk = FK.find(f => f[0] === k);
+  let h = true;
+  if (e.altKey && (k === "F1" || k === "F2")) driveMenu(k === "F1" ? 0 : 1);
+  else if (k === "F6" && e.shiftKey) rename();
+  else if (fk && !e.altKey && !e.ctrlKey) CMD[fk[2]]();
+  else if (e.ctrlKey && /^[rR]$/.test(k)) refresh();
+  else if (e.ctrlKey && /^[aA]$/.test(k)) selectAll(p);
+  else if (e.ctrlKey && /^[lL]$/.test(k)) { p.inp.focus(); p.inp.select(); }
+  else if (e.ctrlKey || e.altKey || e.metaKey) h = false;
+  else switch (k) {
+    case "ArrowUp": setCur(p, p.cur - 1); break;
+    case "ArrowDown": setCur(p, p.cur + 1); break;
+    case "PageUp": setCur(p, p.cur - pageRows(p)); break;
+    case "PageDown": setCur(p, p.cur + pageRows(p)); break;
+    case "Home": setCur(p, 0); break;
+    case "End": setCur(p, p.rows.length - 1); break;
+    case "Enter": open(p, p.cur); break;
+    case "Backspace": load(p, parent(p.path)); break;
+    case "Tab": activate(1 - active); break;
+    case "Insert": case " ": toggle(p, p.cur); setCur(p, p.cur + 1); break;
+    case "+": selPattern(1); break;
+    case "-": selPattern(0); break;
+    case "*": invert(p); break;
+    case "Delete": del(); break;
+    case "Escape": qs = ""; break;
+    default:
+      if (k.length !== 1) { h = false; break; }
+      if (Date.now() - qsT > 900) qs = "";
+      qs += k.toLowerCase(); qsT = Date.now();
+      { const i = p.rows.findIndex(r => !r.up && r.name.toLowerCase().startsWith(qs)); if (i >= 0) setCur(p, i); msg("Search: " + qs); }
+  }
+  if (h) e.preventDefault();
+});
+
+document.querySelectorAll("#tb button[data-c]").forEach(b => { b.tabIndex = -1; b.onmousedown = e => e.preventDefault(); b.onclick = () => CMD[b.dataset.c](); });
+for (const [key, t, c] of FK) {
+  const b = el("button"); b.append(el("b", null, key), t); b.tabIndex = -1;
+  b.onmousedown = e => e.preventDefault(); b.onclick = () => CMD[c](); $("#fk").append(b);
+}
+$("#fp").onchange = e => { picked(e.target.files); e.target.value = ""; };
+$("#fdir").onchange = e => { picked(e.target.files); e.target.value = ""; };
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", e => e.preventDefault());
+window.addEventListener("beforeunload", e => { if (ops) { e.preventDefault(); e.returnValue = ""; } });
+
+(async () => {
+  P.forEach(p => $("#panes").append(buildPane(p)));
+  let st = {}; try { st = JSON.parse(localStorage.getItem(LS)) || {}; } catch (e) {}
+  (st.p || []).forEach((s, i) => { if (P[i] && s) { P[i].sort = s.sort || "name"; P[i].desc = !!s.desc; P[i].path = s.path || ""; } });
+  activate(st.active === 1 ? 1 : 0);
+  try { await loadDrives(0); } catch (e) { return msg("Cannot reach the Wii: " + e.message, 1); }
+  if (!drives.length) return msg("No SD card or USB drive mounted", 1);
+  const wiiD = drives.filter(d => !d.local), pcD = drives.filter(d => d.local);
+  const def = i => (i === 0 ? wiiD[0] || pcD[0] : pcD[0] || wiiD[1] || wiiD[0]).root;
+  for (const p of P) {
+    const want = p.path && driveOf(p.path) ? p.path : def(p.i);
+    p.path = "";
+    await load(p, want);
+    if (!p.path) await load(p, def(p.i));
+  }
+})();
+</script>
+</body>
+</html>

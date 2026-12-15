@@ -1,0 +1,921 @@
+#!/usr/bin/env python3
+"""WiiTTP PC: the WiiTTP file manager on http://127.0.0.1:8095, with this computer's drives
+(local, removable and mapped network drives, UNC paths) next to the Wii's SD and USB.
+
+Python 3 standard library only, so the same file runs as a script or as a PyInstaller binary.
+
+  WiiTTP-PC.exe [--wii HOST] [--port 8095] [--no-browser]
+"""
+import argparse
+import ctypes
+import http.client
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:
+    from _version import VERSION
+except ImportError:
+    VERSION = "dev"
+
+REPO = "varadig/WiiTTP"
+ASSETS = {"win32": "WiiTTP-PC-windows-x64.exe"}
+PORT = 8095
+CHUNK = 64 * 1024
+WII_TIMEOUT = 30
+FAT_MAX = 0xFFFFFFFF
+WIN = os.name == "nt"
+NO_WINDOW = 0x08000000 if WIN else 0
+
+
+class OpError(Exception):
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code, self.msg = code, msg
+
+
+class Cancelled(Exception):
+    pass
+
+
+def vtuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) or (0,)
+
+
+def config_path():
+    base = os.environ.get("APPDATA") if WIN else os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base or os.path.expanduser("~"), "WiiTTP", "pc.json")
+
+
+def load_config():
+    try:
+        with open(config_path(), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_config(cfg):
+    p = config_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=1)
+
+
+def bundled_ui():
+    here = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    for p in (os.path.join(here, "index.html"), os.path.join(here, "..", "data", "index.html")):
+        if os.path.exists(p):
+            with open(p, "rb") as f:
+                return f.read()
+    return b"<!doctype html><p>index.html is missing from this build."
+
+
+# ------------------------------------------------------------------- the Wii
+
+class Wii:
+    """The Wii serves one connection at a time, so every request holds `lock`."""
+
+    def __init__(self, host=None):
+        self.host, self.info, self.error = host, None, None
+        self.lock = threading.RLock()
+
+    def conn(self, timeout=WII_TIMEOUT):
+        if not self.host:
+            raise OpError(502, "Wii not found: set its address")
+        return http.client.HTTPConnection(self.host, 80, timeout=timeout) if ":" not in self.host \
+            else http.client.HTTPConnection(self.host, timeout=timeout)
+
+    def json(self, method, url, timeout=WII_TIMEOUT):
+        with self.lock:
+            c = self.conn(timeout)
+            try:
+                c.request(method, url, headers={"Content-Length": "0"} if method != "GET" else {})
+                r = c.getresponse()
+                data = r.read()
+            except OSError as e:
+                raise OpError(502, f"Wii not reachable ({e})")
+            finally:
+                c.close()
+        try:
+            j = json.loads(data or b"{}")
+        except ValueError:
+            j = {}
+        if r.status >= 300 or j.get("ok") is False:
+            raise OpError(r.status, j.get("error") or f"Wii answered HTTP {r.status}")
+        return j
+
+    def refresh(self, rescan=False):
+        try:
+            self.info = self.json("GET", "/info" + ("?refresh=1" if rescan else ""), timeout=4 if not rescan else 120)
+            self.error = None
+        except OpError as e:
+            self.info, self.error = None, e.msg
+        return self.info
+
+    def roots(self):
+        if self.info:
+            return [d["root"] for d in self.info["drives"]]
+        return ["sd:/", "usb:/"]
+
+    def fs_of(self, path):
+        for d in (self.info or {}).get("drives", []):
+            if path.startswith(d["root"]):
+                return d.get("fs", "FAT")
+        return "FAT"
+
+
+def probe(host, timeout=1.5):
+    try:
+        c = http.client.HTTPConnection(host, 80, timeout=timeout) if ":" not in host \
+            else http.client.HTTPConnection(host, timeout=timeout)
+        c.request("GET", "/info")
+        r = c.getresponse()
+        ok = (r.getheader("Server") or "").startswith("WiiTTP/")
+        r.read()
+        c.close()
+        return ok
+    except (OSError, http.client.HTTPException):
+        return False
+
+
+def discover():
+    """Tries the hosts in the ARP cache; the Wii answers /info with a WiiTTP Server header."""
+    try:
+        out = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=5,
+                             creationflags=NO_WINDOW).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    ips = []
+    for ip in re.findall(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", out):
+        parts = [int(x) for x in ip.split(".")]
+        if parts[3] in (0, 255) or 224 <= parts[0] <= 239 or parts[0] == 255 or ip in ips:
+            continue
+        ips.append(ip)
+    found = []
+
+    def test(ip):
+        if probe(ip):
+            found.append(ip)
+
+    ts = [threading.Thread(target=test, args=(ip,), daemon=True) for ip in ips]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(3)
+    return found[0] if found else None
+
+
+# ------------------------------------------------------------- local drives
+
+_usage = {}
+
+
+def disk_usage(root):
+    """Network drives can block for a long time; never wait more than a second for one."""
+    now = time.time()
+    hit = _usage.get(root)
+    if hit and (now - hit[0] < 15 or hit[2].is_alive()):
+        return hit[1]
+    box = [None]
+
+    def run():
+        try:
+            box[0] = shutil.disk_usage(root)
+        except OSError:
+            box[0] = False
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(1.0)
+    res = box[0] if box[0] is not None else (hit[1] if hit else None)
+    _usage[root] = (now, res, t)
+    return res
+
+
+def local_drives():
+    drives = []
+    if WIN:
+        k32 = ctypes.windll.kernel32
+        mask = k32.GetLogicalDrives()
+        kinds = {2: "Removable", 3: "Local", 4: "Network", 5: "CD", 6: "RAM"}
+        for i in range(26):
+            if not mask >> i & 1:
+                continue
+            root = chr(65 + i) + ":/"
+            kind = kinds.get(k32.GetDriveTypeW(root))
+            if not kind:
+                continue
+            u = disk_usage(root)
+            if u is False and kind in ("CD", "Removable"):
+                continue
+            drives.append({"name": root[:2], "root": root, "fs": kind, "mounted": True, "local": True,
+                           "total": u.total if u else 0, "free": u.free if u else 0})
+    else:
+        u = disk_usage("/")
+        drives.append({"name": "/", "root": "/", "fs": "Local", "mounted": True, "local": True,
+                       "total": u.total if u else 0, "free": u.free if u else 0})
+    return drives
+
+
+def is_local(p):
+    if WIN:
+        return bool(re.match(r"^([A-Za-z]:/|//[^/]+/[^/]+)", p))
+    return p.startswith("/")
+
+
+def local_mtime(t):
+    # The UI shows times as stored (FAT keeps local time), so shift real UTC to local wall time.
+    return int(t + time.localtime(t).tm_gmtoff)
+
+
+def errno_of(e):
+    if isinstance(e, FileNotFoundError):
+        return OpError(404, "not found")
+    if isinstance(e, PermissionError):
+        return OpError(403, "access denied")
+    if isinstance(e, FileExistsError):
+        return OpError(409, "already exists")
+    if isinstance(e, IsADirectoryError):
+        return OpError(409, "target is a directory")
+    if getattr(e, "errno", 0) in (39, 41, 66, 145):
+        return OpError(409, "directory not empty")
+    if getattr(e, "errno", 0) == 28:
+        return OpError(507, "disk full")
+    return OpError(500, e.strerror or str(e))
+
+
+# ------------------------------------------------------------------- update
+
+class Updater:
+    def __init__(self):
+        self.latest = None
+        self.asset = ASSETS.get(sys.platform)
+
+    def check(self):
+        if VERSION == "dev" or not self.asset:
+            return
+        try:
+            req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
+                                         headers={"User-Agent": "WiiTTP-PC", "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                j = json.load(r)
+        except (OSError, ValueError):
+            return
+        tag = j.get("tag_name", "").lstrip("v")
+        url = next((a["browser_download_url"] for a in j.get("assets", []) if a.get("name") == self.asset), None)
+        if url and vtuple(tag) > vtuple(VERSION):
+            self.latest = {"version": tag, "url": url}
+
+    def apply(self):
+        """A running .exe cannot be overwritten on Windows, but it can be renamed."""
+        if not getattr(sys, "frozen", False):
+            raise OpError(400, "updates apply only to the packaged app")
+        if not self.latest:
+            raise OpError(400, "no update available")
+        exe = sys.executable
+        new, old = exe + ".new", exe + ".old"
+        req = urllib.request.Request(self.latest["url"], headers={"User-Agent": "WiiTTP-PC"})
+        with urllib.request.urlopen(req, timeout=60) as r, open(new, "wb") as f:
+            shutil.copyfileobj(r, f, CHUNK)
+        if os.path.exists(old):
+            os.remove(old)
+        os.replace(exe, old)
+        os.replace(new, exe)
+        flags = 0x00000010 if WIN else 0  # CREATE_NEW_CONSOLE
+        subprocess.Popen([exe, "--no-browser", "--port", str(STATE["port"])], creationflags=flags, close_fds=True)
+
+
+def cleanup_old_binary():
+    if getattr(sys, "frozen", False):
+        for _ in range(20):
+            try:
+                if os.path.exists(sys.executable + ".old"):
+                    os.remove(sys.executable + ".old")
+                return
+            except OSError:
+                time.sleep(0.5)
+
+
+# ------------------------------------------------------------- copy engine
+
+class Side:
+    """File access on one side (the Wii or this PC) for the copy/move engine."""
+
+    def __init__(self, wii):
+        self.wii = wii
+
+    @staticmethod
+    def of(wii, path):
+        return WiiSide(wii) if any(path.startswith(r) for r in wii.roots()) else LocalSide(wii)
+
+
+class LocalSide(Side):
+    wii_side = False
+
+    def stat(self, p):
+        try:
+            st = os.stat(p)
+        except OSError:
+            return None
+        return (os.path.isdir(p), 0 if os.path.isdir(p) else st.st_size)
+
+    def listdir(self, p):
+        out = []
+        with os.scandir(p) as it:
+            for e in it:
+                try:
+                    d = e.is_dir()
+                    out.append((e.name, d, 0 if d else e.stat().st_size))
+                except OSError:
+                    continue
+        return out
+
+    def names(self, p):
+        try:
+            return {n.lower() for n in os.listdir(p)}
+        except OSError:
+            return set()
+
+    def mkdir(self, p):
+        os.makedirs(p, exist_ok=True)
+
+    def read(self, p, size):
+        with open(p, "rb") as f:
+            while True:
+                b = f.read(CHUNK)
+                if not b:
+                    return
+                yield b
+
+    def write(self, p, size, chunks):
+        tmp = p + ".part"
+        try:
+            with open(tmp, "wb") as f:
+                for b in chunks:
+                    f.write(b)
+            os.replace(tmp, p)
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+
+    def remove(self, p):
+        os.remove(p)
+
+    def rmdir(self, p):
+        try:
+            os.rmdir(p)
+        except OSError:
+            pass
+
+
+class WiiSide(Side):
+    wii_side = True
+
+    def stat(self, p):
+        if "/" not in p.rstrip("/"):
+            return (True, 0)
+        parent, name = p.rstrip("/").rsplit("/", 1)
+        try:
+            j = self.wii.json("GET", "/list?path=" + urllib.parse.quote(parent + "/", safe=""))
+        except OpError:
+            return None
+        for e in j["entries"]:
+            if e["name"].lower() == name.lower():
+                return (e["dir"], e["size"])
+        return None
+
+    def listdir(self, p):
+        j = self.wii.json("GET", "/list?path=" + urllib.parse.quote(p.rstrip("/") + "/", safe=""))
+        return [(e["name"], e["dir"], e["size"]) for e in j["entries"]]
+
+    def names(self, p):
+        try:
+            return {n.lower() for n, _, _ in self.listdir(p)}
+        except OpError:
+            return set()
+
+    def mkdir(self, p):
+        self.wii.json("POST", "/mkdir?path=" + urllib.parse.quote(p, safe=""))
+
+    def read(self, p, size):
+        with self.wii.lock:
+            c = self.wii.conn()
+            try:
+                c.request("GET", "/download?path=" + urllib.parse.quote(p, safe=""))
+                r = c.getresponse()
+                if r.status != 200:
+                    raise OpError(r.status, "Wii: cannot read " + p)
+                left = size
+                while left > 0:
+                    b = r.read(min(CHUNK, left))
+                    if not b:
+                        raise OpError(502, "connection to the Wii lost")
+                    left -= len(b)
+                    yield b
+            except OSError as e:
+                raise OpError(502, f"connection to the Wii lost ({e})")
+            finally:
+                c.close()
+
+    def write(self, p, size, chunks):
+        if size > FAT_MAX and self.wii.fs_of(p) == "FAT":
+            raise OpError(413, "file too large for FAT32 (4 GB limit)")
+        with self.wii.lock:
+            c = self.wii.conn()
+            try:
+                c.putrequest("POST", "/upload?path=" + urllib.parse.quote(p, safe=""))
+                c.putheader("Content-Type", "application/octet-stream")
+                c.putheader("Content-Length", str(size))
+                c.endheaders()
+                for b in chunks:
+                    c.send(b)
+                r = c.getresponse()
+                j = json.loads(r.read() or b"{}")
+                if r.status >= 300:
+                    raise OpError(r.status, j.get("error") or f"Wii answered HTTP {r.status}")
+            except (OSError, ValueError) as e:
+                raise OpError(502, f"connection to the Wii lost ({e})")
+            finally:
+                c.close()
+
+    def remove(self, p):
+        self.wii.json("POST", "/delete?path=" + urllib.parse.quote(p, safe=""))
+
+    def rmdir(self, p):
+        try:
+            self.remove(p)
+        except OpError:
+            pass
+
+
+class CopyJob:
+    def __init__(self, h, src, dst, move, exists):
+        self.h, self.move, self.exists = h, move, exists
+        self.src, self.dst = src.rstrip("/"), dst.rstrip("/")
+        self.a, self.b = Side.of(h.wii, self.src), Side.of(h.wii, self.dst)
+        self.st = {"files": 0, "skipped": 0, "done": 0, "total": 0}
+        self.cur, self.last = self.src, 0.0
+
+    def emit(self, force=False):
+        t = time.time()
+        if not force and t - self.last < 0.25:
+            return
+        self.last = t
+        try:
+            self.h.chunk({"file": self.cur, **self.st})
+        except OSError:
+            raise Cancelled()
+
+    def plan(self, path, rel, out, depth=0):
+        if depth > 32:
+            raise OpError(400, "folders nested too deep")
+        for name, d, size in sorted(self.a.listdir(path)):
+            r = rel + "/" + name if rel else name
+            out.append((r, d, size))
+            if d:
+                self.plan(path + "/" + name, r, out, depth + 1)
+            else:
+                self.st["total"] += size
+
+    def run(self):
+        top = self.a.stat(self.src)
+        if top is None:
+            raise OpError(404, "not found")
+        if (self.dst.lower() + "/").startswith(self.src.lower() + "/"):
+            raise OpError(400, "cannot copy or move a folder into itself")
+        if not self.a.wii_side and not self.b.wii_side and self.move and not os.path.exists(self.dst):
+            try:
+                os.rename(self.src, self.dst)
+                return
+            except OSError:
+                pass
+        items = [("", top[0], top[1])]
+        if top[0]:
+            self.plan(self.src, "", items)
+        else:
+            self.st["total"] = top[1]
+        if self.b.wii_side:
+            big = next((r for r, d, s in items if not d and s > FAT_MAX), None)
+            if big is not None and self.b.wii.fs_of(self.dst) == "FAT":
+                raise OpError(413, "file too large for FAT32 (4 GB limit): " + (big or self.src))
+        self.emit(True)
+        seen = {}
+        for rel, d, size in items:
+            s = self.src + ("/" + rel if rel else "")
+            t = self.dst + ("/" + rel if rel else "")
+            self.cur = s
+            if d:
+                self.b.mkdir(t)
+                continue
+            parent = t.rsplit("/", 1)[0]
+            if parent not in seen:
+                seen[parent] = self.b.names(parent + "/" if parent.endswith(":") else parent)
+            if t.rsplit("/", 1)[1].lower() in seen[parent]:
+                if self.exists == "skip":
+                    self.st["skipped"] += 1
+                    self.st["done"] += size
+                    self.emit()
+                    continue
+                if self.exists != "overwrite":
+                    raise OpError(409, "already exists: " + t)
+            self.b.write(t, size, self.progress(self.a.read(s, size)))
+            self.st["files"] += 1
+            if self.move:
+                self.a.remove(s)
+        if self.move and top[0]:
+            for rel, d, _ in reversed(items):
+                if d:
+                    self.a.rmdir(self.src + ("/" + rel if rel else ""))
+
+    def progress(self, chunks):
+        for b in chunks:
+            self.st["done"] += len(b)
+            self.emit()
+            yield b
+
+
+# ------------------------------------------------------------------ server
+
+STATE = {"port": PORT}
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "WiiTTP-PC/" + VERSION
+
+    def log_message(self, fmt, *args):
+        sys.stdout.write("%s %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
+
+    @property
+    def wii(self):
+        return self.server.wii
+
+    # -- responses
+    def send_json(self, code, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def send_err(self, code, msg):
+        self.send_json(code, {"ok": False, "error": msg})
+
+    def start_chunked(self, ctype, code=200, extra=()):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Cache-Control", "no-store")
+        for k, v in extra:
+            self.send_header(k, v)
+        self.end_headers()
+
+    def raw_chunk(self, b):
+        if b:
+            self.wfile.write(b"%x\r\n" % len(b) + b + b"\r\n")
+            self.wfile.flush()
+
+    def chunk(self, obj):
+        self.raw_chunk((json.dumps(obj) + "\n").encode())
+
+    def end_chunked(self):
+        self.wfile.write(b"0\r\n\r\n")
+
+    # -- dispatch
+    def handle_any(self):
+        self.close_connection = True
+        host = (self.headers.get("Host") or "").lower()
+        if host not in (f"127.0.0.1:{STATE['port']}", f"localhost:{STATE['port']}"):
+            return self.send_err(403, "forbidden host")
+        if self.command != "GET" and self.headers.get("X-WiiTTP") != "1":
+            return self.send_err(403, "missing X-WiiTTP header")
+        u = urllib.parse.urlsplit(self.path)
+        self.q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query, keep_blank_values=True).items()}
+        route = u.path
+        try:
+            fn = getattr(self, ("r_" + route.strip("/").replace("/", "_")) if route != "/" else "r_index", None)
+            if not fn:
+                return self.send_err(404, "no such endpoint")
+            fn()
+        except OpError as e:
+            self.send_err(e.code, e.msg)
+        except (ConnectionError, BrokenPipeError, Cancelled):
+            pass
+        except OSError as e:
+            e2 = errno_of(e)
+            self.send_err(e2.code, e2.msg)
+
+    do_GET = do_POST = do_PUT = do_DELETE = handle_any
+
+    def path_arg(self, key="path"):
+        p = (self.q.get(key) or "").replace("\\", "/")
+        if not p:
+            raise OpError(400, "path missing")
+        return p
+
+    def side(self, p):
+        if any(p.startswith(r) for r in self.wii.roots()):
+            return "wii"
+        if is_local(p):
+            return "local"
+        raise OpError(403, "path not allowed")
+
+    # -- proxy to the Wii
+    def proxy(self, body_len=None):
+        with self.wii.lock:
+            c = self.wii.conn()
+            try:
+                hdrs = {}
+                if self.headers.get("Range"):
+                    hdrs["Range"] = self.headers["Range"]
+                if body_len is not None:
+                    c.putrequest(self.command, self.path)
+                    c.putheader("Content-Type", "application/octet-stream")
+                    c.putheader("Content-Length", str(body_len))
+                    c.endheaders()
+                    left = body_len
+                    while left > 0:
+                        b = self.rfile.read(min(CHUNK, left))
+                        if not b:
+                            raise Cancelled()
+                        c.send(b)
+                        left -= len(b)
+                else:
+                    if self.command != "GET":
+                        hdrs["Content-Length"] = "0"
+                    c.request(self.command, self.path, headers=hdrs)
+                r = c.getresponse()
+            except OSError as e:
+                c.close()
+                raise OpError(502, f"Wii not reachable ({e})")
+            try:
+                self.send_response(r.status)
+                for k in ("Content-Type", "Content-Range", "Content-Disposition", "Accept-Ranges"):
+                    if r.getheader(k):
+                        self.send_header(k, r.getheader(k))
+                self.send_header("Cache-Control", "no-store")
+                ln = r.getheader("Content-Length")
+                if ln is not None:
+                    self.send_header("Content-Length", ln)
+                    self.end_headers()
+                    while True:
+                        b = r.read(CHUNK)
+                        if not b:
+                            break
+                        self.wfile.write(b)
+                else:
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    while True:
+                        b = r.read1(CHUNK)
+                        if not b:
+                            break
+                        self.raw_chunk(b)
+                    self.end_chunked()
+            finally:
+                c.close()
+
+    # -- routes
+    def r_index(self):
+        ui = bundled_ui()
+        info = self.wii.info
+        if info and VERSION != "dev" and vtuple(info.get("version", "0")) >= vtuple(VERSION):
+            try:
+                with self.wii.lock:
+                    c = self.wii.conn(5)
+                    c.request("GET", "/")
+                    r = c.getresponse()
+                    if r.status == 200:
+                        ui = r.read()
+                    c.close()
+            except OSError:
+                pass
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(ui)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(ui)
+
+    def r_info(self):
+        info = self.wii.refresh(self.q.get("refresh") == "1")
+        drives = (info or {}).get("drives", []) + local_drives()
+        up = self.server.updater.latest
+        self.send_json(200, {"ok": True, "version": (info or {}).get("version", ""), "drives": drives,
+                             "agent": {"version": VERSION, "update": up["version"] if up else None,
+                                       "wii": self.wii.host, "wii_error": self.wii.error}})
+
+    def r_list(self):
+        p = self.path_arg()
+        if self.side(p) == "wii":
+            return self.proxy()
+        d = p if p.endswith("/") else p + "/"
+        es = []
+        with os.scandir(d) as it:
+            for e in it:
+                try:
+                    isdir = e.is_dir()
+                    st = e.stat()
+                except OSError:
+                    continue
+                es.append({"name": e.name, "dir": isdir, "size": 0 if isdir else st.st_size,
+                           "mtime": local_mtime(st.st_mtime)})
+        self.send_json(200, {"ok": True, "path": d, "entries": es})
+
+    def r_download(self):
+        p = self.path_arg()
+        if self.side(p) == "wii":
+            return self.proxy()
+        size = os.path.getsize(p)
+        start, code = 0, 200
+        m = re.match(r"bytes=(\d+)-", self.headers.get("Range") or "")
+        if m and int(m.group(1)) < size:
+            start, code = int(m.group(1)), 206
+        name = os.path.basename(p).replace('"', "_")
+        with open(p, "rb") as f:
+            f.seek(start)
+            self.send_response(code)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size - start))
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            if code == 206:
+                self.send_header("Content-Range", f"bytes {start}-{size - 1}/{size}")
+            self.end_headers()
+            shutil.copyfileobj(f, self.wfile, CHUNK)
+
+    def r_upload(self):
+        p = self.path_arg()
+        n = int(self.headers.get("Content-Length") or -1)
+        if n < 0:
+            raise OpError(411, "Content-Length required")
+        if self.side(p) == "wii":
+            return self.proxy(n)
+        if p.endswith("/"):
+            name = self.q.get("name", "")
+            if not name or re.search(r"[/\\:]", name):
+                raise OpError(403, "invalid target path")
+            p += name
+        left = n
+
+        def body():
+            nonlocal left
+            while left > 0:
+                b = self.rfile.read(min(CHUNK, left))
+                if not b:
+                    raise Cancelled()
+                left -= len(b)
+                yield b
+
+        LocalSide(self.wii).write(p, n, body())
+        self.send_json(201, {"ok": True, "size": n})
+
+    def r_delete(self):
+        p = self.path_arg()
+        if self.side(p) == "wii":
+            return self.proxy()
+        if os.path.isdir(p):
+            shutil.rmtree(p) if self.q.get("recursive") == "1" else os.rmdir(p)
+        else:
+            os.remove(p)
+        self.send_json(200, {"ok": True})
+
+    def r_mkdir(self):
+        p = self.path_arg()
+        if self.side(p) == "wii":
+            return self.proxy()
+        os.makedirs(p, exist_ok=True)
+        self.send_json(201, {"ok": True})
+
+    def r_rename(self):
+        p, t = self.path_arg(), self.path_arg("to")
+        if self.side(p) != self.side(t):
+            raise OpError(400, "rename works within one side; use move")
+        if self.side(p) == "wii":
+            return self.proxy()
+        if os.path.exists(t) and p.lower() != t.lower():
+            if self.q.get("overwrite") != "1" or os.path.isdir(t):
+                raise OpError(409, "already exists")
+        os.replace(p, t)
+        self.send_json(200, {"ok": True})
+
+    def r_copy(self, move=False):
+        p, t = self.path_arg(), self.path_arg("to")
+        exists = self.q.get("exists") or ("overwrite" if self.q.get("overwrite") == "1" else "fail")
+        if self.side(p) == "wii" and self.side(t) == "wii":
+            return self.proxy()
+        job = CopyJob(self, p, t, move, exists)
+        if exists == "fail" and job.b.stat(job.dst) is not None:
+            raise OpError(409, "already exists")
+        self.start_chunked("application/x-ndjson")
+        try:
+            job.run()
+            self.chunk({"ok": True, **job.st})
+        except Cancelled:
+            return
+        except OpError as e:
+            self.chunk({"ok": False, "error": e.msg, **job.st})
+        except OSError as e:
+            self.chunk({"ok": False, "error": errno_of(e).msg, **job.st})
+        self.end_chunked()
+
+    def r_move(self):
+        self.r_copy(True)
+
+    def r_agent_open(self):
+        p = self.path_arg()
+        if self.side(p) != "local":
+            raise OpError(400, "only files on this PC can be opened")
+        if WIN:
+            os.startfile(p)
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", p])
+        self.send_json(200, {"ok": True})
+
+    def r_agent_wii(self):
+        host = (self.q.get("host") or "").strip() or discover()
+        if not host or not probe(host, 3):
+            raise OpError(404, "no WiiTTP answered" + (" at " + host if host else " on this network"))
+        self.wii.host = host
+        self.wii.refresh()
+        cfg = load_config()
+        cfg["wii"] = host
+        save_config(cfg)
+        self.send_json(200, {"ok": True, "host": host})
+
+    def r_agent_update(self):
+        self.server.updater.apply()
+        self.send_json(200, {"ok": True})
+        threading.Thread(target=lambda: (time.sleep(0.5), os._exit(0)), daemon=True).start()
+
+
+def main():
+    ap = argparse.ArgumentParser(description="WiiTTP PC file manager")
+    ap.add_argument("--wii", help="Wii address (default: last used, else found on the network)")
+    ap.add_argument("--port", type=int, default=PORT)
+    ap.add_argument("--no-browser", action="store_true")
+    a = ap.parse_args()
+    STATE["port"] = a.port
+    url = f"http://127.0.0.1:{a.port}/"
+    cleanup_old_binary()
+
+    srv = None
+    for attempt in range(30):
+        try:
+            srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+            break
+        except OSError:
+            if not a.no_browser:
+                print(f"WiiTTP PC is already running: {url}")
+                webbrowser.open(url)
+                return
+            time.sleep(0.5)
+    if srv is None:
+        sys.exit(f"port {a.port} is busy")
+    srv.daemon_threads = True
+
+    cfg = load_config()
+    srv.wii = Wii(a.wii or cfg.get("wii"))
+    srv.updater = Updater()
+
+    def background():
+        if not a.wii and not (srv.wii.host and probe(srv.wii.host, 3)):
+            print("Looking for the Wii on the network...")
+            host = discover()
+            if host:
+                srv.wii.host = host
+                cfg["wii"] = host
+                save_config(cfg)
+        srv.wii.refresh()
+        print(f"Wii: {srv.wii.host or 'not found'}")
+        srv.updater.check()
+        if srv.updater.latest:
+            print(f"Update available: {srv.updater.latest['version']}")
+
+    threading.Thread(target=background, daemon=True).start()
+    print(f"WiiTTP PC {VERSION} on {url}  (close this window to quit)")
+    if not a.no_browser:
+        webbrowser.open(url)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

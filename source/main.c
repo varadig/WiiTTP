@@ -1,0 +1,170 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <gccore.h>
+#include <wiiuse/wpad.h>
+
+#include "common.h"
+#include "http.h"
+#include "net.h"
+#include "rawtcp.h"
+#include "storage.h"
+#include "ui.h"
+
+/*
+ * Browsers open speculative connections that may never carry a request. Serving
+ * strictly in accept order would stall on such a socket until it timed out, so
+ * accepted HTTP sockets are parked here and served in the order requests arrive.
+ * Still only one request is processed at a time.
+ */
+#define MAX_PARKED 8
+#define PARK_IDLE_MS 15000
+
+typedef struct {
+	int s;
+	int len;
+	u64 since;
+	char peer[16];
+	char buf[HTTP_HDR_MAX];
+} parked_t;
+
+static parked_t parked[MAX_PARKED];
+
+static void park(int c, const char *peer)
+{
+	int slot = -1;
+	u64 oldest = ~0ULL;
+	for (int i = 0; i < MAX_PARKED; i++) {
+		if (parked[i].s < 0) {
+			slot = i;
+			break;
+		}
+		if (parked[i].since < oldest) {
+			oldest = parked[i].since;
+			slot = i;
+		}
+	}
+	if (parked[slot].s >= 0)
+		sock_abort(parked[slot].s);
+	parked[slot].s = c;
+	parked[slot].len = 0;
+	parked[slot].since = now_ms();
+	snprintf(parked[slot].peer, sizeof parked[slot].peer, "%s", peer);
+}
+
+/* Serves at most one parked connection that has sent data. Returns 1 if it did. */
+static int serve_parked(void)
+{
+	for (int i = 0; i < MAX_PARKED; i++) {
+		parked_t *p = &parked[i];
+		if (p->s < 0)
+			continue;
+		int n = p->len < HTTP_HDR_MAX
+		        ? sock_recv_t(p->s, p->buf + p->len, HTTP_HDR_MAX - p->len, 0)
+		        : NET_ETIMEOUT;
+		if (n > 0) {
+			p->len += n;
+		} else if (n != NET_ETIMEOUT || (p->len == 0 && now_ms() - p->since > PARK_IDLE_MS)) {
+			sock_abort(p->s);
+			p->s = -1;
+			continue;
+		}
+		if (p->len > 0) {
+			http_handle(p->s, p->peer, p->buf, p->len);
+			sock_close(p->s);
+			p->s = -1;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static void wait_for_exit(void)
+{
+	printf("\n Press HOME / START to exit.\n");
+	while (!g_quit) {
+		ui_poll();
+		VIDEO_WaitVSync();
+	}
+}
+
+int main(int argc, char **argv)
+{
+	ui_init();
+	for (int i = 0; i < MAX_PARKED; i++)
+		parked[i].s = -1;
+	printf("\n %s v%s - SD/USB file server\n", APP_NAME, APP_VERSION);
+	printf(" ------------------------------------------------\n");
+
+	storage_init();
+	int any = 0;
+	for (int i = 0; i < storage_count(); i++)
+		any |= storage_get(i)->mounted;
+	if (!any)
+		printf(" Warning: no SD card or USB drive mounted.\n");
+
+	printf("\n Starting network (DHCP)...\n");
+	char ip[16];
+	int hs = -1, rs = -1, net_up = 0;
+	if (wnet_start(ip, sizeof ip) < 0) {
+		printf(" Network init failed. Check the Wii's Internet settings.\n");
+		wait_for_exit();
+		goto out;
+	}
+	net_up = 1;
+
+	hs = tcp_listen(HTTP_PORT);
+	rs = tcp_listen(RAW_PORT);
+	if (hs < 0) {
+		printf(" Cannot listen on port %d.\n", HTTP_PORT);
+		wait_for_exit();
+		goto out;
+	}
+
+	printf("\n Browser : http://%s/\n", ip);
+	if (rs >= 0)
+		printf(" Raw TCP : %s:%d  (tools/wiittp.py)\n", ip, RAW_PORT);
+	printf(" HOME / START / Reset: exit to loader\n\n");
+
+	/*
+	 * One connection at a time: further clients wait in the listen backlog until
+	 * the current transfer completes, so IOS never juggles parallel streams.
+	 */
+	while (!g_quit) {
+		char peer[16];
+		int served = 0;
+
+		ui_poll();
+
+		int c;
+		while ((c = sock_accept(hs, peer, sizeof peer)) >= 0)
+			park(c, peer);
+		served = serve_parked();
+
+		if (rs >= 0 && !g_quit) {
+			c = sock_accept(rs, peer, sizeof peer);
+			if (c >= 0) {
+				raw_handle(c, peer);
+				sock_close(c);
+				served = 1;
+			}
+		}
+		if (!served)
+			storage_watchdog();
+		if (!served)
+			VIDEO_WaitVSync();
+	}
+
+out:
+	printf("\n Shutting down...\n");
+	for (int i = 0; i < MAX_PARKED; i++)
+		sock_abort(parked[i].s);
+	sock_abort(hs);
+	sock_abort(rs);
+	if (net_up)
+		wnet_stop();
+	storage_shutdown();
+	if (g_poweroff)
+		SYS_ResetSystem(SYS_POWEROFF, 0, 0);
+	exit(0);
+	return 0;
+}
