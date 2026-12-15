@@ -33,7 +33,7 @@ jobs:
       - name: Build boot.dol
         run: make -j"$(nproc)" VERSION=${{ steps.ver.outputs.version }}
 
-      - name: Package HBC / OSC zip
+      - name: Package HBC zip
         run: make dist VERSION=${{ steps.ver.outputs.version }}
 
       - uses: actions/upload-artifact@v4

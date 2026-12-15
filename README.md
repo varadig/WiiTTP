@@ -65,7 +65,7 @@ source/
   storage.c/.h              SD/USB mount (FAT, optional NTFS), path checks, free space
   ui.c/.h                   console, Wii Remote / GC pad / Reset / Power handling, progress line
 data/index.html             web UI (linked into the .dol with bin2o)
-apps/WiiTTP/meta.xml        HBC / OSC metadata (version + date are stamped by `make dist`)
+apps/WiiTTP/meta.xml        HBC metadata (version + date are stamped by `make dist`)
 apps/WiiTTP/icon.png        128x48 icon (regenerate: python tools/make_icon.py)
 tools/wiittp.py             PC client (stdlib only)
 pc/wiittp_pc.py             PC app: local + network drives in the UI, self-update (stdlib only)
@@ -202,10 +202,7 @@ four datagrams per pass. Wii builds without it are still found through the ARP c
 - `Transfer-Encoding: chunked` uploads are rejected with 411. Browsers and curl send a
   `Content-Length`.
 
-## Open Shop Channel
+## Releases
 
-1. Tag a release: `git tag v1.0.0 && git push --tags`. CI attaches `WiiTTP-1.0.0.zip`, which has
-   the exact `apps/WiiTTP/` layout HBC and OSC expect.
-2. Submit the app through the Open Shop Channel's current submission process (see their website),
-   pointing at that release zip. TinyWiiBackupManager's store reads from OSC, so the app shows up
-   there once it is accepted.
+Tag a release: `git tag v1.0.0 && git push --tags`. CI attaches `WiiTTP-1.0.0.zip`, which has
+the `apps/WiiTTP/` layout the Homebrew Channel expects.

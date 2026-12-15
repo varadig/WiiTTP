@@ -2,7 +2,7 @@
 # WiiTTP - devkitPPC / libogc Makefile
 #   make              -> boot.dol
 #   make NTFS=1       -> also link libntfs (NTFS USB drives)
-#   make dist         -> dist/WiiTTP-<version>.zip (OSC / HBC layout)
+#   make dist         -> dist/WiiTTP-<version>.zip (HBC layout)
 #   make run          -> send to a Wii running HBC via wiiload (WIILOAD=tcp:<ip>)
 #---------------------------------------------------------------------------------
 .SUFFIXES:
